@@ -159,13 +159,29 @@ export async function provisionTenant({
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS whatsapp_consent text NOT NULL DEFAULT 'unknown';
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS whatsapp_consent_updated_at timestamptz;
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS campaign_name text;
+      ALTER TABLE leads ADD COLUMN IF NOT EXISTS meta_contact_id text;
+      CREATE UNIQUE INDEX IF NOT EXISTS leads_meta_contact_unique ON leads(org_id,source,meta_contact_id) WHERE meta_contact_id IS NOT NULL;
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS adset_name text;
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS ad_name text;
       CREATE TABLE IF NOT EXISTS meta_pages (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-        page_id text NOT NULL, page_name text, access_token text NOT NULL,
+        page_id text NOT NULL, page_name text, instagram_account_id text, access_token text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (page_id)
       );
+      ALTER TABLE meta_pages ADD COLUMN IF NOT EXISTS instagram_account_id text;
+      CREATE TABLE IF NOT EXISTS meta_conversations (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+        meta_page_id uuid NOT NULL REFERENCES meta_pages(id) ON DELETE CASCADE, lead_id uuid NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        platform text NOT NULL CHECK (platform IN ('messenger','instagram')), contact_id text NOT NULL,
+        last_customer_at timestamptz, last_agent_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (meta_page_id, platform, contact_id)
+      );
+      CREATE TABLE IF NOT EXISTS meta_messages (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), conversation_id uuid NOT NULL REFERENCES meta_conversations(id) ON DELETE CASCADE,
+        sender text NOT NULL CHECK (sender IN ('customer','agent','system')), body text NOT NULL, external_id text UNIQUE,
+        delivery_status text, delivery_error text, status_updated_at timestamptz, created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS meta_messages_conversation ON meta_messages(conversation_id, created_at);
       CREATE TABLE IF NOT EXISTS meta_lead_events (
         leadgen_id text PRIMARY KEY, org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
         lead_id uuid REFERENCES leads(id) ON DELETE SET NULL, received_at timestamptz NOT NULL DEFAULT now()
@@ -173,6 +189,14 @@ export async function provisionTenant({
       ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS delivery_status text;
       ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS delivery_error text;
       ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS status_updated_at timestamptz;
+      CREATE TABLE IF NOT EXISTS visit_reminder_deliveries (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+        visit_id uuid NOT NULL REFERENCES site_visits(id) ON DELETE CASCADE, hours_before int NOT NULL,
+        channel text NOT NULL CHECK (channel IN ('whatsapp')),
+        status text NOT NULL CHECK (status IN ('sending','accepted','sent','delivered','read','failed','skipped')),
+        external_id text UNIQUE, error text, updated_at timestamptz NOT NULL DEFAULT now(), created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (visit_id,hours_before,channel)
+      );
       ALTER TABLE site_visits DROP CONSTRAINT IF EXISTS site_visits_status_check;
       ALTER TABLE site_visits ADD CONSTRAINT site_visits_status_check CHECK (status IN ('to_confirm','scheduled','confirmed','done','no_show','cancelled','rescheduled'));
       ALTER TABLE site_visits ALTER COLUMN scheduled_at DROP NOT NULL;

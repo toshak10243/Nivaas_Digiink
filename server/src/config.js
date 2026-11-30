@@ -79,5 +79,7 @@ export const config = {
     verifyToken,
     introTemplate: process.env.WA_INTRO_TEMPLATE || '',
     templateLang: process.env.WA_TEMPLATE_LANG || 'hi',
+    visitReminderTemplate: process.env.WA_VISIT_REMINDER_TEMPLATE || '',
+    visitReminderTemplateLang: process.env.WA_VISIT_REMINDER_TEMPLATE_LANG || process.env.WA_TEMPLATE_LANG || 'hi',
   },
 };

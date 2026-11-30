@@ -23,6 +23,20 @@ export function until(d) {
   return m < 60 ? `${m}m left` : m < 1440 ? `${Math.round(m / 60)}h left` : `${Math.round(m / 1440)}d left`;
 }
 export const phone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 12 && d.startsWith('91') ? `+91 ${d.slice(2, 7)} ${d.slice(7)}` : p || '—'; };
+export function whatsappLink(phone, message = '') {
+  const raw = String(phone || '').trim();
+  if (!/^\+?[\d\s().-]+$/.test(raw)) return null;
+  let digits = raw.replace(/\D/g, '');
+  if (!raw.startsWith('+')) {
+    if (digits.startsWith('00')) digits = digits.slice(2);
+    else {
+      digits = digits.replace(/^0+/, '');
+      if (digits.length === 10) digits = '91' + digits;
+    }
+  }
+  if (!/^[1-9]\d{9,14}$/.test(digits)) return null;
+  return `https://wa.me/${digits}${message ? '?text=' + encodeURIComponent(message) : ''}`;
+}
 export const titleCase = s => String(s || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
 export const STAGES = [
@@ -30,4 +44,4 @@ export const STAGES = [
   ['visit_done', 'Visited'], ['negotiation', 'Negotiation'], ['booked', 'Booked'], ['lost', 'Lost'],
 ];
 export const stageLabel = s => (STAGES.find(x => x[0] === s) || [s, titleCase(s)])[1];
-export const SOURCES = { leadsathi: 'LeadSathi AI', share_link: 'Shared link', broker: 'Broker', walk_in: 'Walk-in', manual: 'Manual', whatsapp: 'WhatsApp', meta_lead_ads: 'Meta Lead Ads' };
+export const SOURCES = { leadsathi: 'LeadSathi AI', share_link: 'Shared link', broker: 'Broker', walk_in: 'Walk-in', manual: 'Manual', whatsapp: 'WhatsApp', meta_lead_ads: 'Meta Lead Ads', messenger: 'Messenger', instagram: 'Instagram DM' };

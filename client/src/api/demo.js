@@ -377,8 +377,22 @@ on('PATCH', '/api/quotes/:id', (p, b) => {
 });
 
 // leads
-on('GET', '/api/leads', q => { need('admin', 'sales', 'broker'); return clone(scopeLeads().filter(l => ['stage', 'project_id', 'assigned_to', 'source', 'temperature'].every(k => !q[k] || l[k] === q[k]) && (!q.q || `${l.name} ${l.phone}`.toLowerCase().includes(q.q.toLowerCase())))
-  .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(leadRow)); });
+on('GET', '/api/leads', q => {
+  need('admin', 'sales', 'broker');
+  const filtered = scopeLeads().filter(lead => {
+    if (!['stage', 'project_id', 'source', 'temperature'].every(key => !q[key] || lead[key] === q[key])) return false;
+    if (q.assigned_to && (q.assigned_to === 'unassigned' ? lead.assigned_to : lead.assigned_to !== q.assigned_to)) return false;
+    const assignee = U(lead.assigned_to);
+    if (q.assigned_role && assignee?.role !== q.assigned_role) return false;
+    if (q.project_team) {
+      const project = P(lead.project_id);
+      if (project?.id !== q.project_team) return false;
+      if (project.sales_pool?.length ? !project.sales_pool.includes(lead.assigned_to) : assignee?.role !== 'sales') return false;
+    }
+    return !q.q || `${lead.name} ${lead.phone}`.toLowerCase().includes(q.q.toLowerCase());
+  });
+  return clone(filtered.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(leadRow));
+});
 on('GET', '/api/leads/:id', p => {
   const l = scopeLeads().find(x => x.id === p.id); if (!l) throw err(404, 'Lead not found');
   return clone({ ...l, events: events.filter(e => e.lead_id === l.id).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(e => ({ ...e, actor: U(e.actor_id)?.name || null })),

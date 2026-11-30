@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 import { Icon, Avatar, Pill, Drawer, Modal, Seg, Field, useLoad, Loading, Empty } from '../components/ui.jsx';
-import { STAGES, stageLabel, SOURCES, ago, dateTime, phone, money } from '../lib/format.js';
+import { STAGES, stageLabel, SOURCES, ago, dateTime, phone, money, whatsappLink } from '../lib/format.js';
 import { ShareModal } from './Inventory.jsx';
 import { prioritizeLead } from '../../../shared/lead-priority.js';
 import LeadImportModal from '../components/LeadImportModal.jsx';
@@ -15,7 +15,26 @@ export default function Leads({ me, say, go, params }) {
   const [priority, setPriority] = useState('all');
   const [myDay, setMyDay] = useState(false);
   const [who, setWho] = useState('all');
-  const [leads, reload] = useLoad(() => api.get('/api/leads'), []);
+  const [assigneeRole, setAssigneeRole] = useState('');
+  const [projectTeam, setProjectTeam] = useState('');
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [leadResult, setLeadResult] = useState(null);
+  const query = new URLSearchParams();
+  if (role === 'admin' && who !== 'all') query.set('assigned_to', who);
+  if (role === 'admin' && assigneeRole) query.set('assigned_role', assigneeRole);
+  if (role !== 'broker' && projectTeam) query.set('project_team', projectTeam);
+  const leadUrl = '/api/leads' + (query.size ? '?' + query.toString() : '');
+  const reload = () => setRefreshCount(value => value + 1);
+  useEffect(() => {
+    let current = true;
+    api.get(leadUrl).then(
+      leads => { if (current) setLeadResult({ leadUrl, leads }); },
+      error => { if (current) setLeadResult({ leadUrl, error: error.message }); },
+    );
+    return () => { current = false; };
+  }, [leadUrl, refreshCount, me.user.id]);
+  const leads = leadResult?.leadUrl === leadUrl ? leadResult.leads : null;
+  const leadError = leadResult?.leadUrl === leadUrl ? leadResult.error : null;
   const [team] = useLoad(() => (role === 'admin' ? api.get('/api/team') : Promise.resolve([])), [role]);
   const [projects] = useLoad(() => api.get('/api/projects'), []);
   const [adding, setAdding] = useState(false);
@@ -25,17 +44,15 @@ export default function Leads({ me, say, go, params }) {
   const [pendingBulkAction, setPendingBulkAction] = useState(null);
   const [busyBulk, setBusyBulk] = useState(false);
   const openId = params[0];
-  if (!leads) return <div className="page"><Loading /></div>;
 
   const isOverdue = d => d && new Date(d) < new Date();
   const isToday = d => d && !isOverdue(d) && new Date(d).toDateString() === new Date().toDateString();
   const isFuture = d => d && new Date(d) > new Date() && !isToday(d);
 
-  const prioritizedLeads = leads.map(lead => ({ ...lead, ...prioritizeLead(lead) }))
+  const prioritizedLeads = (leads || []).map(lead => ({ ...lead, ...prioritizeLead(lead) }))
     .sort((a, b) => b.priority_score - a.priority_score || new Date(b.updated_at) - new Date(a.updated_at));
   const shown = prioritizedLeads.filter(l => {
     if (temp !== 'all' && l.temperature !== temp) return false;
-    if (who !== 'all' && (who === 'none' ? !!l.assigned_to : l.assigned_to !== who)) return false;
     if (myDay && (l.assigned_to !== me.user.id || !(isOverdue(l.followup_at) || isToday(l.followup_at) || l.stage === 'new'))) return false;
     if (followFilter === 'today' && !isToday(l.followup_at)) return false;
     if (followFilter === 'overdue' && !isOverdue(l.followup_at)) return false;
@@ -55,6 +72,11 @@ export default function Leads({ me, say, go, params }) {
     return next;
   });
   const clearSelection = () => setSelected(new Set());
+  const changeAssignmentFilter = setter => event => {
+    setter(event.target.value);
+    clearSelection();
+    setPendingBulkAction(null);
+  };
 
   const runBulk = async (action, successMessage) => {
     const ids = [...selected];
@@ -101,9 +123,28 @@ export default function Leads({ me, say, go, params }) {
         <Seg value={temp} onChange={setTemp} label="Temperature" options={[['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['cold', 'Cold']]} />
         <Seg value={followFilter} onChange={setFollowFilter} label="Follow-ups" options={[['all', 'All'], ['today', 'Today'], ['overdue', 'Overdue'], ['upcoming', 'Future']]} />
         <Seg value={priority} onChange={setPriority} label="Priority" options={[['all', 'All'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]} />
-        {role === 'admin' && <select className="select" style={{ width: 180 }} value={who} onChange={e => setWho(e.target.value)} aria-label="Assigned to"><option value="all">Everyone</option><option value="none">Unassigned</option>{sellers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</select>}
         <label className="search" style={{ flex: '1 1 200px', maxWidth: 260 }}><Icon name="search" /><span className="sr">Search</span><input placeholder="Name, phone or unit" value={q} onChange={e => setQ(e.target.value)} /></label>
       </div>
+
+      {role !== 'broker' && <div className="invbar" role="group" aria-label="Lead assignment filters">
+        {role === 'admin' && <>
+          <select className="select" value={who} onChange={changeAssignmentFilter(setWho)} aria-label="Assigned to" disabled={busyBulk}>
+            <option value="all">Any assignee</option>
+            <option value="unassigned">Unassigned</option>
+            {(team || []).filter(u => ['admin', 'sales', 'broker'].includes(u.role)).map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select>
+          <select className="select" value={assigneeRole} onChange={changeAssignmentFilter(setAssigneeRole)} aria-label="Assignee role" disabled={busyBulk}>
+            <option value="">Any assignee role</option><option value="sales">Sales agent</option><option value="broker">Broker</option><option value="admin">Admin</option>
+          </select>
+        </>}
+        <select className="select" value={projectTeam} onChange={changeAssignmentFilter(setProjectTeam)} aria-label="Project sales team" disabled={busyBulk}>
+          <option value="">Any project sales team</option>
+          {(projects || []).map(project => <option key={project.id} value={project.id}>{project.name} sales team</option>)}
+        </select>
+        {(who !== 'all' || assigneeRole || projectTeam) && <button type="button" className="btn ghost sm" disabled={busyBulk} onClick={() => {
+          setWho('all'); setAssigneeRole(''); setProjectTeam(''); clearSelection(); setPendingBulkAction(null);
+        }}>Clear assignment filters</button>}
+      </div>}
 
       {view === 'list' && selected.size > 0 && <div className="bulk-actions-toolbar" role="region" aria-label="Bulk lead actions">
         <div className="bulk-left"><span className="bulk-badge">{selected.size} selected</span><span className="bulk-hint">Choose an action, then confirm it.</span><button className="linkbtn" onClick={() => { clearSelection(); setPendingBulkAction(null); }}>Clear selection</button></div>
@@ -116,7 +157,8 @@ export default function Leads({ me, say, go, params }) {
         </div>
       </div>}
 
-      {shown.length === 0 ? <Empty icon="funnel" title="No leads here yet" /> : view === 'board' ? (
+      {leadError ? <Empty icon="funnel" title="Could not load leads">{leadError} <button className="btn sm" onClick={reload}>Retry</button></Empty>
+        : !leads ? <Loading /> : shown.length === 0 ? <Empty icon="funnel" title="No matching leads" /> : view === 'board' ? (
         <div className="board">
           {STAGES.map(([k, l]) => {
             const col = shown.filter(x => x.stage === k);
@@ -252,12 +294,14 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
     refresh();
   };
 
+  const leadWhatsApp = l.whatsapp_consent === 'opted_out' ? null : whatsappLink(l.phone);
+  const followUpWhatsApp = leadWhatsApp && whatsappLink(l.phone, `Namaste ${l.name?.split(' ')[0] || ''}! Following up as discussed regarding our property.`);
   const startLeadChat = async () => {
     try {
       const ch = await api.post('/api/chats', { lead_id: l.id });
       go('chats/' + ch.id);
     } catch (e) {
-      window.open(`https://wa.me/${String(l.phone).replace(/\D/g, '')}`, '_blank');
+      say(e.message);
     }
   };
 
@@ -266,11 +310,11 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
       <div className="callbar">
         {role === 'broker'
           ? <span className="btn" aria-label="Customer phone number masked"><Icon name="phone" />{phone(l.phone)}</span>
-          : <><a className="btn sun" href={`tel:+${String(l.phone).replace(/\D/g, '')}`}><Icon name="phone" />{phone(l.phone)}</a>{l.whatsapp_consent === 'opted_out' ? <span className="btn ghost" aria-label="Customer opted out of WhatsApp">WhatsApp opted out</span> : <a className="btn wa-btn" href={`https://wa.me/${String(l.phone).replace(/\D/g, '')}`} target="_blank" rel="noreferrer"><Icon name="wa" />WhatsApp Web</a>}</>}
+          : <><a className="btn sun" href={`tel:+${String(l.phone).replace(/\D/g, '')}`}><Icon name="phone" />{phone(l.phone)}</a>{l.whatsapp_consent === 'opted_out' ? <span className="btn ghost" aria-label="Customer opted out of WhatsApp">WhatsApp opted out</span> : leadWhatsApp && <a className="btn wa-btn" href={leadWhatsApp} target="_blank" rel="noreferrer"><Icon name="wa" />WhatsApp Web</a>}</>}
         {role !== 'broker' && (
           l.chats?.[0]
             ? <button className="btn" onClick={() => go('chats/' + l.chats[0].id)}><Icon name="chat" />Open In-app Chat</button>
-            : <button className="btn" onClick={startLeadChat}><Icon name="chat" />Start WhatsApp Chat</button>
+            : leadWhatsApp && <button className="btn" onClick={startLeadChat}><Icon name="chat" />Start In-app Chat</button>
         )}
       </div>
 
@@ -308,7 +352,7 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
               {l.followup_note && <span className="muted"> — “{l.followup_note}”</span>}
             </div>
             <div className="followup-actions">
-              {role !== 'broker' && <><a className="btn sm sun" href={`tel:+${String(l.phone).replace(/\D/g, '')}`}><Icon name="phone" />Call Now</a>{l.whatsapp_consent !== 'opted_out' && <a className="btn sm wa-btn" href={`https://wa.me/${String(l.phone).replace(/\D/g, '')}?text=${encodeURIComponent(`Namaste ${l.name?.split(' ')[0] || ''}! Following up as discussed regarding our property.`)}`} target="_blank" rel="noreferrer"><Icon name="wa" />WhatsApp</a>}</>}
+              {role !== 'broker' && <><a className="btn sm sun" href={`tel:+${String(l.phone).replace(/\D/g, '')}`}><Icon name="phone" />Call Now</a>{followUpWhatsApp && <a className="btn sm wa-btn" href={followUpWhatsApp} target="_blank" rel="noreferrer"><Icon name="wa" />WhatsApp</a>}</>}
               <button className="btn sm" onClick={clearFollowup}><Icon name="checkCircle" />Mark Done</button>
             </div>
           </div>

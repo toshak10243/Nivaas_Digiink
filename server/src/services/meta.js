@@ -59,6 +59,15 @@ export function verifySignature(raw, header) {
 export const sendText = (num, to, text) =>
   graph(`/${num.phone_number_id}/messages`, num.access_token, { messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
 
+/** Send a human reply to a Facebook Messenger or Instagram DM conversation. */
+export async function sendMetaDm(page, platform, recipientId, text) {
+  const senderId = platform === 'instagram' ? page.instagram_account_id : page.page_id;
+  if (!senderId) throw new Error(platform === 'instagram' ? 'Connect the Instagram professional account ID in Meta settings.' : 'Facebook Page ID is not configured.');
+  return graph(`/${encodeURIComponent(senderId)}/messages`, page.access_token, {
+    recipient: { id: recipientId }, messaging_type: 'RESPONSE', message: { text },
+  });
+}
+
 /** Send a photo. Relative /uploads URLs are uploaded to WhatsApp first, so localhost
  * development URLs work too and Meta does not need to fetch from the CRM server. */
 export async function sendImage(num, to, url, caption = '') {

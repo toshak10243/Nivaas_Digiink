@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS leads (
   email         text,
   source        text NOT NULL DEFAULT 'manual',   -- leadsathi | share_link | broker | walk_in | manual | whatsapp
   source_ref    text,                             -- LeadSathi conversation id, share token …
+  meta_contact_id text,
   campaign_name text,
   adset_name    text,
   ad_name       text,
@@ -366,10 +367,36 @@ CREATE TABLE IF NOT EXISTS meta_pages (
   org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   page_id text NOT NULL,
   page_name text,
+  instagram_account_id text,
   access_token text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (page_id)
 );
+
+CREATE TABLE IF NOT EXISTS meta_conversations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  meta_page_id uuid NOT NULL REFERENCES meta_pages(id) ON DELETE CASCADE,
+  lead_id uuid NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  platform text NOT NULL CHECK (platform IN ('messenger','instagram')),
+  contact_id text NOT NULL,
+  last_customer_at timestamptz,
+  last_agent_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (meta_page_id, platform, contact_id)
+);
+CREATE TABLE IF NOT EXISTS meta_messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  conversation_id uuid NOT NULL REFERENCES meta_conversations(id) ON DELETE CASCADE,
+  sender text NOT NULL CHECK (sender IN ('customer','agent','system')),
+  body text NOT NULL,
+  external_id text UNIQUE,
+  delivery_status text,
+  delivery_error text,
+  status_updated_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS meta_messages_conversation ON meta_messages(conversation_id, created_at);
 
 CREATE TABLE IF NOT EXISTS meta_lead_events (
   leadgen_id text PRIMARY KEY,
@@ -404,6 +431,20 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(chat_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_ext ON chat_messages(ext_id) WHERE ext_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS visit_reminder_deliveries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  visit_id uuid NOT NULL REFERENCES site_visits(id) ON DELETE CASCADE,
+  hours_before int NOT NULL,
+  channel text NOT NULL CHECK (channel IN ('whatsapp')),
+  status text NOT NULL CHECK (status IN ('sending','accepted','sent','delivered','read','failed','skipped')),
+  external_id text UNIQUE,
+  error text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (visit_id, hours_before, channel)
+);
 
 CREATE TABLE IF NOT EXISTS notifications (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),

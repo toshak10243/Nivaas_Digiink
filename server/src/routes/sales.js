@@ -10,6 +10,7 @@ import { assignLead } from '../services/routing.js';
 import { scheduleVisitOnce } from '../services/site-visits.js';
 import { parseEmployeeVisitConfirmation, visitMessageDetails } from '../services/visit-workflow.js';
 import * as meta from '../services/meta.js';
+import { sendMetaDm } from '../services/meta.js';
 import { config } from '../config.js';
 import { resolveObjection, generateHandoverBrief, generateVisitPassportData } from '../services/gemini.js';
 import { email as validEmail, phone as validPhone, number, date as dateValue, futureDateTime, oneOf, text, uuid } from '../lib/validate.js';
@@ -75,14 +76,28 @@ r.get('/leads', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   const s = scope(req.user);
   const vals = [req.user.org, ...s.vals];
   let extra = '';
-  for (const k of ['stage', 'project_id', 'assigned_to', 'source', 'temperature']) if (req.query[k]) { vals.push(req.query[k]); extra += ` AND l.${k} = $${vals.length}`; }
+  for (const k of ['stage', 'project_id', 'source', 'temperature']) if (req.query[k]) { vals.push(req.query[k]); extra += ` AND l.${k} = $${vals.length}`; }
+  if (req.query.assigned_to === 'unassigned') extra += ' AND l.assigned_to IS NULL';
+  else if (req.query.assigned_to) {
+    vals.push(uuid(req.query.assigned_to, 'Assignee'));
+    extra += ` AND l.assigned_to = $${vals.length}`;
+  }
+  if (req.query.assigned_role) {
+    vals.push(oneOf(req.query.assigned_role, 'Assignee role', ['admin', 'sales', 'broker', 'maintenance', 'customer'], { optional: false }));
+    extra += ` AND a.role = $${vals.length}`;
+  }
+  if (req.query.project_team) {
+    vals.push(uuid(req.query.project_team, 'Project sales team'));
+    extra += ` AND p.id = $${vals.length} AND p.org_id = l.org_id
+      AND (l.assigned_to = ANY(p.sales_pool) OR (cardinality(p.sales_pool) = 0 AND a.role = 'sales'))`;
+  }
   if (req.query.q) { vals.push('%' + req.query.q + '%'); extra += ` AND (l.name ILIKE $${vals.length} OR l.phone ILIKE $${vals.length})`; }
   const rows = await many(
     `SELECT l.*, a.name AS assigned_name, a.role AS assigned_role, b.name AS broker_name, p.name AS project_name, u.unit_no,
        (SELECT count(*)::int FROM share_links sh WHERE sh.lead_id = l.id AND sh.last_viewed >= now() - interval '30 days') AS recent_share_views,
        (SELECT max(c.last_customer_at) FROM chats c WHERE c.lead_id = l.id) AS last_customer_message_at,
        (SELECT scheduled_at FROM site_visits v WHERE v.lead_id = l.id AND v.status IN ('scheduled','confirmed') ORDER BY scheduled_at LIMIT 1) AS next_visit
-     FROM leads l LEFT JOIN users a ON a.id = l.assigned_to LEFT JOIN users b ON b.id = l.broker_id
+     FROM leads l LEFT JOIN users a ON a.id = l.assigned_to AND a.org_id = l.org_id LEFT JOIN users b ON b.id = l.broker_id
      LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN units u ON u.id = l.unit_id
      WHERE l.org_id = $1${s.sql}${extra} ORDER BY l.updated_at DESC LIMIT 500`, vals);
   const prioritized = rows.map(lead => ({ ...lead, ...prioritizeLead(lead) }))
@@ -692,6 +707,51 @@ r.post('/chats/:id/messages', allow('admin', 'sales'), h(async (req, res) => {
     if (lead.assigned_to) await notify(req.user.org, lead.assigned_to, 'visit', `Site visit ${created ? 'scheduled' : 'updated'} for ${lead.name || lead.phone}: ${when} IST`, '/visits');
   }
   res.json(m);
+}));
+
+// Messenger and Instagram DM inbox uses the same lead assignment/access scope as WhatsApp.
+r.get('/meta-inbox', allow('admin', 'sales'), h(async (req, res) => {
+  const rows = await many(`SELECT c.id,c.platform,c.lead_id,c.contact_id,c.last_customer_at,c.last_agent_at,l.name,l.stage,l.assigned_to,
+    p.page_name,a.name AS agent,m.body AS last_body,m.sender AS last_sender,m.delivery_status AS last_delivery_status,m.created_at AS last_at
+    FROM meta_conversations c JOIN leads l ON l.id=c.lead_id JOIN meta_pages p ON p.id=c.meta_page_id
+    LEFT JOIN users a ON a.id=l.assigned_to
+    LEFT JOIN LATERAL (SELECT body,sender,delivery_status,created_at FROM meta_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) m ON true
+    WHERE c.org_id=$1 ${req.user.role === 'admin' ? '' : 'AND l.assigned_to=$2'} ORDER BY m.created_at DESC NULLS LAST LIMIT 250`,
+  req.user.role === 'admin' ? [req.user.org] : [req.user.org, req.user.id]);
+  res.json(rows);
+}));
+r.get('/meta-inbox/:id', allow('admin', 'sales'), h(async (req, res) => {
+  uuid(req.params.id, 'Conversation ID');
+  const conversation = await one(`SELECT c.*,l.name,l.stage,l.assigned_to,l.project_id,p.page_name,p.page_id,p.instagram_account_id
+    FROM meta_conversations c JOIN leads l ON l.id=c.lead_id JOIN meta_pages p ON p.id=c.meta_page_id
+    WHERE c.id=$1 AND c.org_id=$2 ${req.user.role === 'admin' ? '' : 'AND l.assigned_to=$3'}`,
+  req.user.role === 'admin' ? [req.params.id, req.user.org] : [req.params.id, req.user.org, req.user.id]);
+  if (!conversation) throw fail(404, 'Meta conversation not found');
+  const messages = await many(`SELECT id,sender,body,external_id,delivery_status,delivery_error,created_at FROM meta_messages WHERE conversation_id=$1 ORDER BY created_at`, [conversation.id]);
+  res.json({ ...conversation, messages });
+}));
+r.post('/meta-inbox/:id/messages', allow('admin', 'sales'), h(async (req, res) => {
+  uuid(req.params.id, 'Conversation ID');
+  const textBody = text(req.body?.text, 'Message', { optional: false, max: 2000 });
+  const conversation = await one(`SELECT c.*,l.name,l.assigned_to,l.first_touch_at,p.page_id,p.instagram_account_id,p.access_token
+    FROM meta_conversations c JOIN leads l ON l.id=c.lead_id JOIN meta_pages p ON p.id=c.meta_page_id
+    WHERE c.id=$1 AND c.org_id=$2 ${req.user.role === 'admin' ? '' : 'AND l.assigned_to=$3'}`,
+  req.user.role === 'admin' ? [req.params.id, req.user.org] : [req.params.id, req.user.org, req.user.id]);
+  if (!conversation) throw fail(404, 'Meta conversation not found');
+  if (!conversation.last_customer_at || Date.now() - new Date(conversation.last_customer_at) > 24 * 3600e3) throw fail(409, 'Meta allows replies within the current 24-hour messaging window. Wait for the customer to message again.');
+  let response;
+  try { response = await sendMetaDm(conversation, conversation.platform, conversation.contact_id, textBody); }
+  catch (error) {
+    await one(`INSERT INTO meta_messages (conversation_id,sender,body,delivery_status,delivery_error,status_updated_at) VALUES ($1,'agent',$2,'failed',$3,now())`, [conversation.id, textBody, String(error.message).slice(0,1000)]);
+    await notifyAdminsOnce(req.user.org, 'integration_error', `Meta ${conversation.platform} reply failed: ${String(error.message).slice(0,300)}`, '/settings');
+    throw fail(502, `Meta message was not sent: ${error.message}`);
+  }
+  const message = await one(`INSERT INTO meta_messages (conversation_id,sender,body,external_id,delivery_status,status_updated_at)
+    VALUES ($1,'agent',$2,$3,'sent',now()) RETURNING id,sender,body,external_id,delivery_status,created_at`, [conversation.id,textBody,response?.message_id || null]);
+  await q(`UPDATE meta_conversations SET last_agent_at=now() WHERE id=$1`, [conversation.id]);
+  await q(`UPDATE leads SET first_touch_at=COALESCE(first_touch_at,now()),stage=CASE WHEN stage='new' THEN 'contacted' ELSE stage END WHERE id=$1`, [conversation.lead_id]);
+  await logLead(conversation.lead_id, req.user.id, 'message', `Replied on ${conversation.platform}: ${textBody.slice(0,500)}`);
+  res.json(message);
 }));
 r.post('/chats/:id/templates', allow('admin', 'sales'), h(async (req, res) => {
   const c = await chatFor(req.user, req.params.id);

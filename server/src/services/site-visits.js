@@ -1,151 +1,68 @@
 import { tx } from '../db.js';
 
-/**
- * Acquire an advisory transaction lock scoped to a lead's site visits
- * to serialize concurrent visit scheduling / confirmations.
- */
+/** Serialize visit scheduling for a lead so concurrent sources cannot create the same slot twice. */
 export async function lockLeadVisits(db, leadId) {
-  if (!leadId) return;
-  await db.q("SELECT pg_advisory_xact_lock(hashtext('site_visits_' || $1::text))", [leadId]);
+  await db.q(`SELECT pg_advisory_xact_lock(hashtext($1))`, [leadId]);
 }
 
-/**
- * Atomically schedule or update an active site visit for a lead.
- * If an active scheduled/confirmed or to_confirm visit exists, updates it.
- * Otherwise creates a new site visit with status = 'scheduled'.
- */
-export async function scheduleVisitOnce({
-  orgId,
-  leadId,
-  projectId = null,
-  agentId = null,
-  scheduledAt,
-  visitorsCount = 1,
-  transport = 'Self',
-  pickupAddress = null,
-  source = 'employee',
-  scheduledBy = null,
-  chatId = null,
-  confirmationNote = null,
-}) {
-  return await tx(async db => {
+/** Reuse an already scheduled visit for the exact same lead and time. */
+export async function scheduleVisitOnce({ orgId, leadId, projectId, agentId, scheduledAt, visitorsCount = 1, transport = 'Self', pickupAddress = null, source = 'employee', scheduledBy = null, chatId = null, confirmationNote = null }) {
+  return tx(async db => {
     await lockLeadVisits(db, leadId);
-
-    const existing = await db.one(
-      `SELECT * FROM site_visits
-       WHERE lead_id = $1
-         AND (status IN ('scheduled', 'confirmed') OR (status = 'to_confirm' AND (chat_id = $2 OR chat_id IS NULL)))
-       ORDER BY CASE WHEN status = 'to_confirm' THEN 1 ELSE 0 END, scheduled_at NULLS LAST
-       LIMIT 1 FOR UPDATE`,
-      [leadId, chatId]
-    );
-
+    const existing = await db.one(`SELECT id FROM site_visits
+      WHERE lead_id = $1 AND scheduled_at = $2 AND status IN ('scheduled','confirmed')
+      ORDER BY created_at LIMIT 1 FOR UPDATE`, [leadId, scheduledAt]);
     if (existing) {
-      const updated = await db.one(
-        `UPDATE site_visits
-         SET scheduled_at = $2,
-             status = 'scheduled',
-             project_id = COALESCE($3, project_id),
-             agent_id = COALESCE($4, agent_id),
-             visitors_count = COALESCE($5, visitors_count),
-             transport = COALESCE($6, transport),
-             pickup_address = COALESCE($7, pickup_address),
-             source = COALESCE($8, source),
-             scheduled_by = COALESCE($9, scheduled_by),
-             chat_id = COALESCE($10, chat_id),
-             confirmation_note = COALESCE($11, confirmation_note)
-         WHERE id = $1
-         RETURNING *`,
-        [
-          existing.id,
-          scheduledAt,
-          projectId,
-          agentId,
-          visitorsCount,
-          transport,
-          pickupAddress,
-          source,
-          scheduledBy,
-          chatId,
-          confirmationNote,
-        ]
-      );
-      return { visit: updated, created: false };
+      const visit = await db.one(`UPDATE site_visits SET project_id = COALESCE($2, project_id),
+        agent_id = COALESCE($3, agent_id), visitors_count = $4, transport = $5, pickup_address = $6,
+        source = $7, scheduled_by = COALESCE($8, scheduled_by), chat_id = COALESCE($9, chat_id),
+        confirmation_note = COALESCE($10, confirmation_note)
+        WHERE id = $1 RETURNING *`, [existing.id, projectId, agentId, visitorsCount, transport, pickupAddress, source, scheduledBy, chatId, confirmationNote]);
+      return { visit, created: false };
     }
-
-    const created = await db.one(
-      `INSERT INTO site_visits (
-         org_id, lead_id, project_id, agent_id, scheduled_at, status,
-         visitors_count, transport, pickup_address, source, scheduled_by,
-         chat_id, confirmation_note
-       ) VALUES ($1, $2, $3, $4, $5, 'scheduled', $6, $7, $8, $9, $10, $11, $12)
-       RETURNING *`,
-      [
-        orgId,
-        leadId,
-        projectId,
-        agentId,
-        scheduledAt,
-        visitorsCount,
-        transport,
-        pickupAddress,
-        source,
-        scheduledBy,
-        chatId,
-        confirmationNote,
-      ]
-    );
-    return { visit: created, created: true };
+    const conversationVisit = chatId && await db.one(`SELECT id FROM site_visits WHERE lead_id = $1 AND chat_id = $2
+      AND status IN ('scheduled','confirmed') ORDER BY scheduled_at NULLS LAST LIMIT 1 FOR UPDATE`, [leadId, chatId]);
+    if (conversationVisit) {
+      const visit = await db.one(`UPDATE site_visits SET project_id = COALESCE($2, project_id), agent_id = COALESCE($3, agent_id),
+        scheduled_at = $4, visitors_count = $5, transport = $6, pickup_address = $7, status = 'scheduled', source = $8,
+        scheduled_by = COALESCE($9,scheduled_by), confirmation_note = COALESCE($10,confirmation_note)
+        WHERE id = $1 RETURNING *`, [conversationVisit.id, projectId, agentId, scheduledAt, visitorsCount, transport, pickupAddress, source, scheduledBy, confirmationNote]);
+      return { visit, created: false };
+    }
+    const pending = await db.one(`SELECT id FROM site_visits WHERE lead_id = $1 AND status = 'to_confirm'
+      AND ($2::uuid IS NULL OR chat_id = $2 OR chat_id IS NULL) ORDER BY created_at LIMIT 1 FOR UPDATE`, [leadId, chatId]);
+    if (pending) {
+      const visit = await db.one(`UPDATE site_visits SET project_id = COALESCE($2, project_id), agent_id = COALESCE($3,agent_id),
+        scheduled_at = $4, status = 'scheduled', visitors_count = $5, transport = $6, pickup_address = $7,
+        source = $8, scheduled_by = COALESCE($9, scheduled_by), chat_id = COALESCE($10, chat_id), confirmation_note = $11
+        WHERE id = $1 RETURNING *`, [pending.id, projectId, agentId, scheduledAt, visitorsCount, transport, pickupAddress, source, scheduledBy, chatId, confirmationNote]);
+      return { visit, created: false };
+    }
+    const visit = await db.one(`INSERT INTO site_visits
+      (org_id, lead_id, project_id, agent_id, scheduled_at, visitors_count, transport, pickup_address, source, scheduled_by, chat_id, confirmation_note)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [orgId, leadId, projectId, agentId, scheduledAt, visitorsCount, transport, pickupAddress, source, scheduledBy, chatId, confirmationNote]);
+    return { visit, created: true };
   });
 }
 
-/**
- * Atomically record an unconfirmed visit request queue entry (status = 'to_confirm')
- * if no active visit already exists for the lead.
- */
-export async function requestVisitConfirmation({
-  orgId,
-  leadId,
-  projectId = null,
-  agentId = null,
-  scheduledBy = null,
-  chatId = null,
-  source = 'ai',
-  confirmationNote = null,
-}) {
-  return await tx(async db => {
+/** Create one visible review item while a customer wants a visit but no firm slot exists. */
+export async function requestVisitConfirmation({ orgId, leadId, projectId, agentId, scheduledBy = null, chatId = null, source = 'ai', confirmationNote = null }) {
+  return tx(async db => {
     await lockLeadVisits(db, leadId);
-
-    const existing = await db.one(
-      `SELECT * FROM site_visits
-       WHERE lead_id = $1
-         AND status IN ('to_confirm', 'scheduled', 'confirmed')
-       ORDER BY created_at DESC
-       LIMIT 1 FOR UPDATE`,
-      [leadId]
-    );
-
+    const current = await db.one(`SELECT id FROM site_visits WHERE lead_id = $1 AND status IN ('scheduled','confirmed') AND scheduled_at > now()
+      ORDER BY scheduled_at LIMIT 1 FOR UPDATE`, [leadId]);
+    if (current) return { visit: current, created: false, alreadyScheduled: true };
+    const existing = await db.one(`SELECT id FROM site_visits WHERE lead_id = $1 AND status = 'to_confirm'
+      AND ($2::uuid IS NULL OR chat_id = $2 OR chat_id IS NULL) ORDER BY created_at LIMIT 1 FOR UPDATE`, [leadId, chatId]);
     if (existing) {
-      return { visit: existing, created: false };
+      const visit = await db.one(`UPDATE site_visits SET project_id = COALESCE($2,project_id), agent_id = COALESCE($3,agent_id),
+        source = $4, scheduled_by = COALESCE($5,scheduled_by), chat_id = COALESCE($6,chat_id), confirmation_note = COALESCE($7,confirmation_note)
+        WHERE id = $1 RETURNING *`, [existing.id, projectId, agentId, source, scheduledBy, chatId, confirmationNote]);
+      return { visit, created: false };
     }
-
-    const created = await db.one(
-      `INSERT INTO site_visits (
-         org_id, lead_id, project_id, agent_id, scheduled_at, status,
-         source, scheduled_by, chat_id, confirmation_note
-       ) VALUES ($1, $2, $3, $4, NULL, 'to_confirm', $5, $6, $7, $8)
-       RETURNING *`,
-      [
-        orgId,
-        leadId,
-        projectId,
-        agentId,
-        source,
-        scheduledBy,
-        chatId,
-        confirmationNote,
-      ]
-    );
-    return { visit: created, created: true };
+    const visit = await db.one(`INSERT INTO site_visits (org_id,lead_id,project_id,agent_id,scheduled_at,status,source,scheduled_by,chat_id,confirmation_note)
+      VALUES ($1,$2,$3,$4,NULL,'to_confirm',$5,$6,$7,$8) RETURNING *`, [orgId, leadId, projectId, agentId, source, scheduledBy, chatId, confirmationNote]);
+    return { visit, created: true };
   });
 }

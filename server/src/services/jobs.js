@@ -6,6 +6,8 @@ import { notify } from './notify.js';
 import { settingsOf } from '../settings.js';
 import { sendEmail } from './mailer.js';
 import { config } from '../config.js';
+import * as meta from './meta.js';
+import { visitReminderTemplateValues } from './visit-reminder.js';
 
 let paymentAlertsCheckedOn = null;
 const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -67,16 +69,15 @@ async function buyerPaymentDeadlines() {
   paymentAlertsCheckedOn = todayRow.today;
 }
 
-async function siteVisitReminders() {
+export async function siteVisitReminders(now = Date.now()) {
   const visits = await many(`SELECT v.id, v.org_id, v.lead_id, v.agent_id, v.scheduled_at, v.status,
-      l.name AS customer_name, p.name AS project_name, o.settings,
+      l.name AS customer_name, l.phone, l.whatsapp_consent, p.name AS project_name, p.location AS project_address, p.map_url, o.settings,
       (SELECT b.customer_id FROM bookings b WHERE b.org_id = v.org_id AND b.lead_id = v.lead_id
         AND b.status <> 'cancelled' AND b.customer_id IS NOT NULL ORDER BY b.created_at DESC LIMIT 1) AS customer_id
     FROM site_visits v JOIN leads l ON l.id = v.lead_id JOIN orgs o ON o.id = v.org_id
     LEFT JOIN projects p ON p.id = v.project_id
-    WHERE v.status IN ('scheduled','confirmed') AND v.scheduled_at > now()
-      AND v.scheduled_at <= now() + interval '8 days'`);
-  const now = Date.now();
+    WHERE v.status IN ('scheduled','confirmed') AND v.scheduled_at > $1::timestamptz
+      AND v.scheduled_at <= $1::timestamptz + interval '8 days'`, [new Date(now)]);
   for (const visit of visits) {
     const hours = settingsOf({ settings: visit.settings }).visits.reminder_hours || [];
     const scheduled = new Date(visit.scheduled_at).getTime();
@@ -93,11 +94,64 @@ async function siteVisitReminders() {
         if (!exists) await notify(visit.org_id, userId, 'visit', staffBody, link);
       }
       if (visit.customer_id) {
-        const buyerBody = `Reminder: your site visit${visit.project_name ? ` to ${visit.project_name}` : ''} is in ${period}, on ${when}. Open the buyer portal for details.`;
+        const address = visit.project_address || 'Please contact the sales team for the site address';
+        const map = visit.map_url || (visit.project_address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(visit.project_address)}` : 'Please contact the sales team for directions');
+        const buyerBody = `Reminder: your site visit${visit.project_name ? ` to ${visit.project_name}` : ''} is in ${period}, on ${when}. Address: ${address}. Map: ${map}`;
         const exists = await one(`SELECT id FROM notifications WHERE org_id = $1 AND user_id = $2 AND kind = 'visit' AND body = $3 AND link = '/portal' LIMIT 1`, [visit.org_id, visit.customer_id, buyerBody]);
         if (!exists) await notify(visit.org_id, visit.customer_id, 'visit', buyerBody, '/portal');
       }
+      await sendVisitReminderWhatsApp(visit, hoursBefore, when, period, now);
     }
+  }
+}
+
+async function sendVisitReminderWhatsApp(visit, hoursBefore, when, period, now) {
+  const reservation = await one(`INSERT INTO visit_reminder_deliveries (org_id,visit_id,hours_before,channel,status)
+    VALUES ($1,$2,$3,'whatsapp','sending') ON CONFLICT (visit_id,hours_before,channel) DO NOTHING RETURNING id`,
+  [visit.org_id, visit.id, Number(hoursBefore)]);
+  if (!reservation) return;
+  const finish = async (status, error = null, externalId = null) => one(`UPDATE visit_reminder_deliveries SET status=$2,error=$3,external_id=$4,updated_at=now() WHERE id=$1 RETURNING id`,
+    [reservation.id, status, error ? String(error).slice(0, 1000) : null, externalId]);
+  try {
+    if (!visit.phone || visit.whatsapp_consent !== 'opted_in') {
+      await finish('skipped', !visit.phone ? 'Lead has no phone number.' : 'Customer WhatsApp consent is not opted in.');
+      return;
+    }
+    const number = await one(`SELECT * FROM wa_numbers WHERE org_id=$1 AND (user_id=$2 OR user_id IS NULL)
+      ORDER BY (user_id=$2) DESC NULLS LAST, created_at, id LIMIT 1`, [visit.org_id, visit.agent_id]);
+    if (!number) throw new Error('No WhatsApp number is configured for this organization or assigned agent.');
+    const chat = await one(`INSERT INTO chats (org_id,lead_id,wa_number_id,agent_id,last_customer_at)
+      VALUES ($1,$2,$3,$4,NULL) ON CONFLICT (lead_id,wa_number_id) DO UPDATE SET agent_id=COALESCE(chats.agent_id,EXCLUDED.agent_id) RETURNING *`,
+    [visit.org_id, visit.lead_id, number.id, visit.agent_id]);
+    const address = visit.project_address || 'Please contact the sales team for the site address';
+    const mapLink = visit.map_url || (visit.project_address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(visit.project_address)}` : 'Please contact the sales team for directions');
+    const body = `Reminder: your site visit${visit.project_name ? ` at ${visit.project_name}` : ''} is in ${period}, on ${when}. Address: ${address}. Map: ${mapLink}`;
+    const age = chat.last_customer_at ? now - new Date(chat.last_customer_at) : Infinity;
+    const withinWindow = age >= 0 && age <= 24 * 3600e3;
+    let response;
+    let storedBody = body;
+    if (withinWindow) {
+      response = await meta.sendText(number, meta.normPhone(visit.phone), body);
+    } else {
+      if (!config.meta.visitReminderTemplate) throw new Error('Set WA_VISIT_REMINDER_TEMPLATE to an approved reminder template before sending outside the 24-hour customer-service window.');
+      const templates = await meta.listTemplates(number);
+      const template = templates.find(item => item.name === config.meta.visitReminderTemplate && item.language === config.meta.visitReminderTemplateLang && String(item.status).toUpperCase() === 'APPROVED');
+      if (!template) throw new Error('The configured site visit reminder template is not approved for the selected language.');
+      const templateBody = (template.components || []).find(component => String(component.type).toUpperCase() === 'BODY')?.text || '';
+      const values = [visit.customer_name || 'Customer', visit.project_name || 'property', when, address, mapLink];
+      const rendered = visitReminderTemplateValues(templateBody, values);
+      response = await meta.sendApprovedTemplate(number, meta.normPhone(visit.phone), template.name, template.language, rendered.parameters);
+      storedBody = `[Template: ${template.name}] ${rendered.preview}`;
+    }
+    const externalId = response?.messages?.[0]?.id || null;
+    await one(`INSERT INTO chat_messages (chat_id,sender,body,ext_id,delivery_status,status_updated_at)
+      VALUES ($1,'agent',$2,$3,'accepted',now()) ON CONFLICT (ext_id) WHERE ext_id IS NOT NULL DO NOTHING RETURNING id`, [chat.id, storedBody, externalId]);
+    await q(`UPDATE chats SET last_agent_at=now(),pending_ai_at=NULL WHERE id=$1`, [chat.id]);
+    await finish('accepted', null, externalId);
+  } catch (error) {
+    await finish('failed', error.message);
+    await notify(visit.org_id, visit.agent_id || null, 'visit', `WhatsApp reminder failed for ${visit.customer_name || 'a customer'}: ${String(error.message).slice(0,300)}`, '/visits');
+    console.error(`[visit reminder] ${visit.id}: ${error.message}`);
   }
 }
 
