@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/index.js';
 import { Icon, Avatar, Switch, Seg, Modal, Field, useLoad, Loading, Empty } from '../components/ui.jsx';
-import { ago, time, phone, stageLabel } from '../lib/format.js';
+import { ago, time, phone, stageLabel, whatsappLink } from '../lib/format.js';
+import MetaInbox from './MetaInbox.jsx';
 
 const TRY = ['302-F available hai?', 'EMI kitni banegi?', 'Best price kya hoga?', 'Kal 11 baje visit kar sakte hain', '2 BHK ka rate kya hai?'];
 const deliveryLabel = status => status === 'accepted' ? 'Accepted' : status;
@@ -9,13 +10,16 @@ const deliveryLabel = status => status === 'accepted' ? 'Accepted' : status;
 export default function Chats({ me, say, go, params, reloadMe }) {
   const [list, reload] = useLoad(() => api.get('/api/chats'), []);
   const [newChat, setNewChat] = useState(false);
+  const [inbox, setInbox] = useState('whatsapp');
   const openId = params[0] || list?.[0]?.id;
   const twin = me.user.profile?.ai_twin || { mode: 'away', reply_after_min: 5 };
   const setTwin = async patch => { await api.patch('/api/me/profile', { ai_twin: patch }); reloadMe(); say('AI twin updated'); };
+  if (inbox === 'meta') return <div className="chatpage"><div style={{ padding: '10px 16px' }}><Seg value={inbox} onChange={setInbox} label="Inbox channel" options={ [['whatsapp', 'WhatsApp'], ['meta', 'Messenger & Instagram']] } /></div><MetaInbox me={me} say={say} go={go} /></div>;
   if (!list) return <div className="page"><Loading /></div>;
 
   return (
     <div className="chatpage">
+      <div style={{ padding: '10px 16px' }}><Seg value={inbox} onChange={setInbox} label="Inbox channel" options={ [['whatsapp', 'WhatsApp'], ['meta', 'Messenger & Instagram']] } /></div>
       {me.user.role === 'sales' && (
         <div className="twinbar">
           <span className="twinicon"><Icon name="spark" /></span>
@@ -106,9 +110,9 @@ function Thread({ id, me, say, go, onChange }) {
         <Avatar name={c.name} />
         <div className="who"><b>{c.name}</b><span>{phone(c.phone)} · on {c.display}</span></div>
         <button className="btn sm ghost" onClick={() => go('leads/' + c.lead_id)}>Lead</button>
-        {c.whatsapp_consent === 'opted_out' ? <span className="btn sm ghost">Customer opted out</span> : <a
+        {c.whatsapp_consent === 'opted_out' ? <span className="btn sm ghost">Customer opted out</span> : whatsappLink(c.phone) && <a
           className="btn sm wa-btn"
-          href={`https://wa.me/${String(c.phone || '').replace(/\D/g, '')}`}
+          href={whatsappLink(c.phone)}
           target="_blank"
           rel="noreferrer"
           title="Open in WhatsApp Web"
@@ -125,7 +129,10 @@ function Thread({ id, me, say, go, onChange }) {
           </div>
         ))}
         {testMessages.length > 0 && <div className="sysmsg">Demo conversation ? visible only in this browser, not sent to WhatsApp.</div>}
-        {testMessages.map((m, index) => <div key={index} className={'bub ' + m.sender}><span className="by">{m.sender === 'ai' ? 'AI demo reply' : 'Demo customer'}</span>{m.body}{m.attachments?.length > 0 && <div className="preview-attachments">{m.attachments.map((file, i) => <figure key={`${file.url}-${i}`}><img src={api.media(file.url)} alt={file.title || file.type_name} /><figcaption>{file.kind === 'floorplan' ? `${file.type_name} layout` : file.title || `${file.type_name} sample flat`}</figcaption></figure>)}</div>}</div>)}
+        {testMessages.map((m, index) => <div key={index} className={'bub ' + m.sender}><span className="by">{m.sender === 'ai' ? 'AI demo reply' : 'Demo customer'}</span>{m.body}{m.attachments?.length > 0 && <div className="preview-attachments">{m.attachments.map((file, i) => <figure key={`${file.url}-${i}`}>
+          {file.kind === 'video' ? <video controls preload="metadata" src={api.media(file.url)} aria-label={file.title || file.type_name} /> : <img src={api.media(file.url)} alt={file.title || file.type_name} />}
+          <figcaption>{file.kind === 'floorplan' ? `${file.type_name} layout` : file.title || `${file.type_name} sample flat`}</figcaption>
+        </figure>)}</div>}</div>)}
         {busy && <div className="typing">Working <i /><i /><i /></div>}
       </div>
       <div className="composer">
@@ -242,13 +249,10 @@ function NewChatModal({ me, say, go, onClose, onDone }) {
     setBusy(false);
   };
 
+  const externalChatUrl = selectedLead?.whatsapp_consent === 'opted_out' ? null : whatsappLink(targetPhone, finalMsg);
   const openWhatsAppWeb = () => {
-    const clean = String(targetPhone || '').replace(/\D/g, '').replace(/^0+/, '');
-    const full = clean.length === 10 ? '91' + clean : clean;
-    const url = full
-      ? `https://wa.me/${full}?text=${encodeURIComponent(finalMsg)}`
-      : `https://api.whatsapp.com/send?text=${encodeURIComponent(finalMsg)}`;
-    window.open(url, '_blank');
+    if (!externalChatUrl) return;
+    window.open(externalChatUrl, '_blank', 'noopener,noreferrer');
     onClose();
   };
 
@@ -269,7 +273,7 @@ function NewChatModal({ me, say, go, onClose, onDone }) {
             <button
               type="button"
               className="btn"
-              disabled={busy || !targetPhone}
+              disabled={busy || !externalChatUrl}
               onClick={openWhatsAppWeb}
             >
               <Icon name="wa" />Open WhatsApp Web

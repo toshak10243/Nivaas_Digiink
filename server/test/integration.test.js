@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
 import { assertDedicatedIntegrationDatabase } from './lib/integration-db.js';
+import { installWorkflowProviders } from './lib/workflow-providers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -76,6 +77,8 @@ before(async () => {
   process.env.JWT_SECRET = 'integration-test-secret-with-32-characters';
   process.env.META_APP_SECRET = 'integration-meta-app-secret-with-at-least-32-chars';
   process.env.GEMINI_API_KEY = '';
+  process.env.WA_VISIT_REMINDER_TEMPLATE = 'integration_visit_reminder';
+  process.env.WA_VISIT_REMINDER_TEMPLATE_LANG = 'en';
   process.env.NODE_ENV = 'test';
   process.env.WHATSAPP_WEBHOOK_ENABLED = 'true';
   uploadDir = await mkdtemp(path.join(os.tmpdir(), 'nivaas-integration-'));
@@ -138,9 +141,13 @@ before(async () => {
 
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
-  serverProcess = spawn(process.execPath, ['src/index.js'], {
+  serverProcess = spawn(process.execPath, ['--import', './test/lib/preload-workflow-providers.js', 'src/index.js'], {
     cwd: path.resolve(here, '..'),
-    env: { ...process.env, PORT: String(port), DATABASE_URL: scopedUrl, UPLOAD_DIR: uploadDir, NODE_ENV: 'test', META_APP_SECRET: process.env.META_APP_SECRET, GEMINI_API_KEY: '' },
+    env: {
+      ...process.env, PORT: String(port), DATABASE_URL: scopedUrl, UPLOAD_DIR: uploadDir, NODE_ENV: 'test',
+      PUBLIC_URL: 'https://crm.integration.test', GEMINI_API_KEY: 'mock-key',
+      SMTP_HOST: 'smtp.integration.test', SMTP_USER: 'mock-smtp-user', SMTP_PASS: 'mock-smtp-password',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   serverProcess.stdout.on('data', chunk => { serverOutput += chunk.toString(); });
@@ -170,6 +177,41 @@ after(async () => {
   if (schema && controlPool) await controlPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
   await controlPool?.end();
   if (uploadDir) await rm(uploadDir, { recursive: true, force: true });
+});
+
+test('lead assignment filters respect admin and sales access', async t => {
+  if (!testDatabaseUrl) return t.skip('Set TEST_DATABASE_URL to run integration tests');
+  const { org, project, users, leads } = fixtures;
+  const list = async (role, filters) => {
+    const { response, data } = await api('/api/leads?' + new URLSearchParams(filters), { token: tokens[role] });
+    assert.equal(response.status, 200);
+    return data.map(lead => lead.id).sort();
+  };
+  const teamFilter = { project_team: project.id };
+  assert.deepEqual(await list('admin', { assigned_to: users.salesTwo.id }), [leads.salesTwo]);
+  assert.deepEqual(await list('admin', { assigned_role: 'broker' }), [leads.brokerOne, leads.brokerTwo].sort());
+  assert.deepEqual(await list('admin', teamFilter), [leads.salesOne, leads.salesTwo].sort());
+  assert.deepEqual(await list('salesOne', teamFilter), [leads.salesOne]);
+  assert.deepEqual(await list('salesOne', { ...teamFilter, assigned_role: 'sales' }), [leads.salesOne]);
+  assert.deepEqual(await list('salesOne', { assigned_to: users.salesTwo.id }), []);
+  assert.deepEqual(await list('salesOne', { assigned_role: 'broker' }), []);
+
+  const unassigned = (await fixturePool.query(
+    'INSERT INTO leads (org_id, project_id, name) VALUES ($1,$2,$3) RETURNING id',
+    [org.id, project.id, 'Unassigned filter fixture'],
+  )).rows[0].id;
+  t.after(async () => {
+    await fixturePool.query('DELETE FROM leads WHERE id=$1', [unassigned]);
+    await fixturePool.query("UPDATE projects SET sales_pool='{}' WHERE id=$1", [project.id]);
+  });
+  assert.deepEqual(await list('admin', { assigned_to: 'unassigned' }), [unassigned]);
+  assert.deepEqual(await list('salesOne', { assigned_to: 'unassigned' }), []);
+  await fixturePool.query('UPDATE projects SET sales_pool=$2 WHERE id=$1', [project.id, [users.salesTwo.id]]);
+  assert.deepEqual(await list('admin', { ...teamFilter, assigned_role: 'sales', assigned_to: users.salesTwo.id }), [leads.salesTwo]);
+  assert.deepEqual(await list('salesOne', teamFilter), []);
+  for (const filter of ['assigned_to=invalid', 'assigned_role=invalid', 'project_team=invalid']) {
+    assert.equal((await api('/api/leads?' + filter, { token: tokens.admin })).response.status, 400);
+  }
 });
 
 test('API regression flows: authorization, privacy, booking, payments, tickets, sharing, and integration failures', async t => {
@@ -863,4 +905,147 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   assert.equal(trackedStatus.rows[0].delivery_status, 'delivered');
+});
+
+test('one lead flows from intake through WhatsApp, a confirmed visit, reminders, and property media', async t => {
+  if (!testDatabaseUrl) return t.skip('Set TEST_DATABASE_URL to run integration tests');
+  const { org, users } = fixtures;
+  const buyerPhone = '919990008888';
+  const buyerEmail = 'workflow-buyer@example.test';
+  const sender = 'workflow-phone';
+  const projectName = 'Workflow Residences';
+  const address = '10 Workflow Road, Jaipur';
+  const map = 'https://maps.example.test/workflow';
+  const hour = 3600_000;
+  const slot = new Date(Math.ceil((Date.now() + 52 * hour) / 60_000) * 60_000);
+  const day = new Intl.DateTimeFormat('en-CA', { dateStyle: 'short', timeZone: 'Asia/Kolkata' }).format(slot);
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(slot);
+  const row = async (sql, params) => (await fixturePool.query(sql, params)).rows[0];
+  const waitFor = async (query, description) => {
+    for (let i = 0; i < 100; i += 1) {
+      const result = await query();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('Timed out waiting for ' + description);
+  };
+  const webhook = async value => {
+    const body = { entry: [{ changes: [{ value: { metadata: { phone_number_id: sender }, ...value } }] }] };
+    const signature = createHmac('sha256', process.env.META_APP_SECRET).update(JSON.stringify(body)).digest('hex');
+    const result = await api('/webhooks/whatsapp', { method: 'POST', body, headers: { 'x-hub-signature-256': 'sha256=' + signature } });
+    assert.equal(result.response.status, 200);
+  };
+  const inbound = (id, body) => webhook({
+    contacts: [{ wa_id: buyerPhone, profile: { name: 'Workflow Buyer' } }],
+    messages: [{ id, from: buyerPhone, type: 'text', text: { body } }],
+  });
+
+  const project = await row(`INSERT INTO projects (org_id,name,location,map_url,sales_pool)
+    VALUES ($1,$2,$3,$4,$5) RETURNING id`, [org.id, projectName, address, map, [users.salesOne.id]]);
+  const type = async bhk => row(`INSERT INTO unit_types (project_id,name,bhk,carpet_sqft,builtup_sqft,super_sqft)
+    VALUES ($1,$2,$3,80,90,100) RETURNING id`, [project.id, bhk + ' BHK', bhk]);
+  const twoBhk = await type(2);
+  const threeBhk = await type(3);
+  const imageUrl = 'https://assets.example.test/workflow/2bhk-living.jpg';
+  const videoUrl = 'https://assets.example.test/workflow/2bhk-tour.mp4';
+  const planUrl = 'https://assets.example.test/workflow/2bhk-plan.png';
+  for (const [typeId, kind, url, title] of [
+    [twoBhk.id, 'image', imageUrl, 'Workflow photo'],
+    [twoBhk.id, 'video', videoUrl, 'Workflow video'],
+    [twoBhk.id, 'floorplan', planUrl, 'Workflow floor plan'],
+    [threeBhk.id, 'image', 'https://assets.example.test/workflow/wrong-bhk.jpg', 'Wrong BHK'],
+  ]) {
+    await fixturePool.query(`INSERT INTO media (org_id,project_id,unit_type_id,kind,url,title) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [org.id, project.id, typeId, kind, url, title]);
+  }
+  const unit = await row("INSERT INTO units (project_id,unit_type_id,unit_no,floor) VALUES ($1,$2,'WF-1',1) RETURNING id", [project.id, twoBhk.id]);
+  await fixturePool.query(`INSERT INTO wa_numbers (org_id,user_id,phone_number_id,waba_id,display,access_token)
+    VALUES ($1,$2,$3,'workflow-waba','Workflow sender','mock-token')`, [org.id, users.salesOne.id, sender]);
+  const { bridge_secret: secret } = await row('SELECT bridge_secret FROM orgs WHERE id=$1', [org.id]);
+  const intake = await api(`/bridge/leadsathi/${org.id}?secret=${encodeURIComponent(secret)}`, {
+    method: 'POST', body: { event: 'hot_lead', lead: { id: 'workflow-intake', name: 'Workflow Buyer', phone: buyerPhone,
+      lead_fields: { email: buyerEmail, config: '2 BHK', project: projectName } } },
+  });
+  assert.equal(intake.response.status, 200, JSON.stringify(intake.data));
+  const leadId = intake.data.lead_id;
+  const { data: lead } = await api('/api/leads/' + leadId, { token: tokens.salesOne });
+  assert.equal(lead.assigned_to, users.salesOne.id);
+  assert.equal(lead.project_id, project.id);
+  assert.equal(lead.source, 'leadsathi');
+  assert.equal((await api('/api/leads/' + leadId, { token: tokens.salesTwo })).response.status, 404);
+  assert.equal((await api('/api/leads/' + leadId, {
+    token: tokens.salesOne, method: 'PATCH', body: { whatsapp_consent: 'opted_in' },
+  })).response.status, 200);
+
+  await inbound('workflow-hello', 'Hi, I want to see Workflow Residences.');
+  const chat = await waitFor(() => row(`SELECT c.id FROM chats c JOIN chat_messages m ON m.chat_id=c.id
+    WHERE c.lead_id=$1 AND m.ext_id='workflow-hello'`, [leadId]), 'the linked conversation');
+  assert.equal((await api('/api/chats/' + chat.id, { token: tokens.salesOne, method: 'PATCH', body: { ai_enabled: false } })).response.status, 204);
+  const proposal = await api('/api/chats/' + chat.id + '/messages', {
+    token: tokens.salesOne, method: 'POST', body: { text: `Can you visit on ${day} at ${time}?` },
+  });
+  assert.equal(proposal.response.status, 200, JSON.stringify(proposal.data));
+  await inbound('workflow-yes', 'Yes, that works for me.');
+  const visit = await waitFor(() => row('SELECT * FROM site_visits WHERE lead_id=$1', [leadId]), 'booked visit');
+  assert.equal(visit.scheduled_at.toISOString(), slot.toISOString());
+  assert.equal(visit.chat_id, chat.id);
+  assert.equal(visit.agent_id, users.salesOne.id);
+  const confirmation = await waitFor(() => row(`SELECT body FROM chat_messages WHERE chat_id=$1 AND sender='agent'
+    AND delivery_status='accepted' AND body LIKE '%site visit is confirmed%'`, [chat.id]), 'WhatsApp confirmation');
+  const formattedSlot = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long', timeStyle: 'short' }).format(slot);
+  for (const part of [formattedSlot, 'IST', address, map]) assert.ok(confirmation.body.includes(part), confirmation.body);
+  const { data: bookedLead } = await api('/api/leads/' + leadId, { token: tokens.salesOne });
+  assert.equal(bookedLead.stage, 'visit_scheduled');
+  assert.ok(bookedLead.visits.some(item => item.id === visit.id));
+  await inbound('workflow-yes', 'Yes, that works for me.');
+  assert.equal((await row('SELECT count(*)::int AS total FROM site_visits WHERE lead_id=$1', [leadId])).total, 1);
+
+  // A linked buyer account is needed to exercise the portal notification path.
+  await fixturePool.query(`INSERT INTO bookings (org_id,unit_id,lead_id,customer_id,sold_by,deal_value) VALUES ($1,$2,$3,$4,$5,10000)`,
+    [org.id, unit.id, leadId, users.customerOne.id, users.salesOne.id]);
+  await fixturePool.query("UPDATE chats SET last_customer_at=now() - interval '2 days' WHERE id=$1", [chat.id]);
+  const reminderCalls = [];
+  const restore = installWorkflowProviders(event => reminderCalls.push(event));
+  try {
+    const { siteVisitReminders } = await import('../src/services/jobs.js');
+    await siteVisitReminders(slot.getTime() - 48 * hour - 1000);
+    assert.equal(reminderCalls.length, 0);
+    for (const hours of [48, 24]) {
+      await siteVisitReminders(slot.getTime() - hours * hour);
+      await siteVisitReminders(slot.getTime() - hours * hour + 30_000);
+    }
+  } finally { restore(); }
+  assert.equal(reminderCalls.length, 2);
+  for (const { payload, sender: senderUsed } of reminderCalls) {
+    assert.equal(senderUsed, sender);
+    assert.equal(payload.to, buyerPhone);
+    assert.equal(payload.template.name, 'integration_visit_reminder');
+    assert.deepEqual(payload.template.components[0].parameters.slice(-2).map(param => param.text), [address, map]);
+  }
+  const deliveries = (await fixturePool.query('SELECT * FROM visit_reminder_deliveries WHERE visit_id=$1 ORDER BY hours_before DESC', [visit.id])).rows;
+  assert.deepEqual(deliveries.map(item => [item.hours_before, item.status]), [[48, 'accepted'], [24, 'accepted']]);
+  await webhook({ statuses: [
+    { id: deliveries[0].external_id, status: 'delivered' },
+    { id: deliveries[1].external_id, status: 'failed', errors: [{ code: 131026, title: 'Fixture delivery failed' }] },
+  ] });
+  await waitFor(() => row("SELECT id FROM visit_reminder_deliveries WHERE id=$1 AND status='failed' AND error LIKE '%Fixture delivery failed%'", [deliveries[1].id]), 'recorded failure');
+  assert.equal((await row('SELECT status FROM visit_reminder_deliveries WHERE id=$1', [deliveries[0].id])).status, 'delivered');
+  for (const [user, link] of [[users.salesOne, '/visits'], [users.customerOne, '/portal']]) {
+    const count = await row("SELECT count(*)::int AS total FROM notifications WHERE user_id=$1 AND link=$2 AND body LIKE '%eminder%' AND body LIKE '%Workflow Residences%'", [user.id, link]);
+    assert.equal(count.total, 2);
+  }
+
+  await fixturePool.query(`UPDATE users SET profile=profile || '{"ai_twin":{"mode":"always"}}' WHERE id=$1`, [users.salesOne.id]);
+  assert.equal((await api('/api/chats/' + chat.id, { token: tokens.salesOne, method: 'PATCH', body: { ai_enabled: true } })).response.status, 204);
+  await inbound('workflow-media', 'Send Workflow Residences 2 BHK photos, video and floor plan by WhatsApp and email.');
+  await waitFor(() => row(`SELECT id FROM chat_messages WHERE chat_id=$1 AND sender='system' AND body LIKE 'Property media email accepted%'`, [chat.id]), 'email and chat media dispatch');
+  const providerEvents = serverOutput.split(/\r?\n/).filter(line => line.startsWith('WORKFLOW_PROVIDER ')).map(line => JSON.parse(line.slice('WORKFLOW_PROVIDER '.length)));
+  const media = providerEvents.filter(({ channel, payload }) => channel === 'whatsapp' && payload.to === buyerPhone && ['image', 'video'].includes(payload.type));
+  assert.deepEqual(media.map(({ payload }) => payload[payload.type].link), [imageUrl, planUrl, videoUrl]);
+  const mail = providerEvents.filter(({ channel, payload }) => channel === 'email' && payload.to === buyerEmail);
+  assert.equal(mail.length, 1);
+  assert.match(mail[0].payload.subject, /Workflow Residences.*2 BHK/);
+  for (const url of [imageUrl, planUrl, videoUrl]) assert.ok(mail[0].payload.text.includes(url));
+  assert.ok(!mail[0].payload.text.includes('wrong-bhk'));
+  assert.equal((await row('SELECT count(*)::int AS total FROM leads WHERE org_id=$1 AND phone=$2', [org.id, buyerPhone])).total, 1);
 });

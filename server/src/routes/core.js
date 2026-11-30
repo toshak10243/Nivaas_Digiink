@@ -497,12 +497,14 @@ r.put('/org', allow('admin'), h(async (req, res) => {
 r.get('/integrations', allow('admin'), h(async (req, res) => {
   const org = await one(`SELECT id, bridge_secret FROM orgs WHERE id = $1`, [req.user.org]);
   const numbers = await many(`SELECT w.id, w.display, w.phone_number_id, w.waba_id, w.user_id, u.name AS agent FROM wa_numbers w LEFT JOIN users u ON u.id = w.user_id WHERE w.org_id = $1 ORDER BY w.user_id NULLS FIRST`, [req.user.org]);
-  const pages = await many(`SELECT id, page_id, page_name, (access_token <> '') AS token_configured FROM meta_pages WHERE org_id = $1 ORDER BY page_name, page_id`, [req.user.org]);
+  const pages = await many(`SELECT id, page_id, page_name, instagram_account_id, (access_token <> '') AS token_configured FROM meta_pages WHERE org_id = $1 ORDER BY page_name, page_id`, [req.user.org]);
   res.json({
     leadsathi: { webhook_url: `${config.publicUrl}/bridge/leadsathi/${org.id}?secret=${org.bridge_secret}` },
     whatsapp: { webhook_url: `${config.publicUrl}/webhooks/whatsapp`, verify_token: config.meta.verifyToken,
       webhook_enabled: config.meta.whatsappWebhookEnabled, numbers },
-    meta: { webhook_url: `${config.publicUrl}/webhooks/meta`, verify_token: config.meta.verifyToken, app_secret_configured: Boolean(config.meta.appSecret), pages },
+    meta: { webhook_url: `${config.publicUrl}/webhooks/meta`, verify_token: config.meta.verifyToken, app_secret_configured: Boolean(config.meta.appSecret), pages,
+      visit_reminder_template_configured: Boolean(config.meta.visitReminderTemplate), visit_reminder_template: config.meta.visitReminderTemplate || null,
+      visit_reminder_template_language: config.meta.visitReminderTemplateLang },
   });
 }));
 
@@ -510,10 +512,12 @@ r.get('/integrations', allow('admin'), h(async (req, res) => {
 r.post('/integrations/meta-pages', allow('admin'), h(async (req, res) => {
   const pageId = text(req.body?.page_id, 'Facebook Page ID', { optional: false, max: 100 });
   const pageName = req.body?.page_name ? text(req.body.page_name, 'Page name', { max: 160 }) : null;
+  const instagramAccountId = req.body?.instagram_account_id ? text(req.body.instagram_account_id, 'Instagram account ID', { max: 100 }) : null;
   const accessToken = text(req.body?.access_token, 'Page access token', { optional: false, max: 4096 });
-  const row = await one(`INSERT INTO meta_pages (org_id, page_id, page_name, access_token)
-    VALUES ($1,$2,$3,$4) ON CONFLICT (page_id) DO UPDATE SET org_id=EXCLUDED.org_id, page_name=EXCLUDED.page_name, access_token=EXCLUDED.access_token
-    WHERE meta_pages.org_id = EXCLUDED.org_id RETURNING id, page_id, page_name`, [req.user.org, pageId, pageName, accessToken]);
+  const row = await one(`INSERT INTO meta_pages (org_id, page_id, page_name, instagram_account_id, access_token)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (page_id) DO UPDATE SET org_id=EXCLUDED.org_id, page_name=EXCLUDED.page_name,
+    instagram_account_id=EXCLUDED.instagram_account_id, access_token=EXCLUDED.access_token
+    WHERE meta_pages.org_id = EXCLUDED.org_id RETURNING id, page_id, page_name, instagram_account_id`, [req.user.org, pageId, pageName, instagramAccountId, accessToken]);
   if (!row) throw fail(409, 'This Facebook Page is already connected to another company.');
   res.json(row);
 }));
