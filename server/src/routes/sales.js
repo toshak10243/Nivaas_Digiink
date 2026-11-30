@@ -12,6 +12,7 @@ import { parseEmployeeVisitConfirmation, visitMessageDetails } from '../services
 import * as meta from '../services/meta.js';
 import { sendMetaDm } from '../services/meta.js';
 import { config } from '../config.js';
+import { workspacePublicUrl } from '../lib/tenant-catalog.js';
 import { resolveObjection, generateHandoverBrief, generateVisitPassportData } from '../services/gemini.js';
 import { email as validEmail, phone as validPhone, number, date as dateValue, futureDateTime, oneOf, text, uuid } from '../lib/validate.js';
 import { protectCustomerFields, protectCustomerRows } from '../lib/privacy.js';
@@ -553,7 +554,7 @@ r.post('/share', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   const link = existing || await one(`INSERT INTO share_links (org_id, created_by, project_id, unit_id, lead_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
     [req.user.org, req.user.id, p.id, unit_id || null, lead_id || null]);
   if (lead_id && !existing) await logLead(lead_id, req.user.id, 'share', 'Shared a project link');
-  res.json({ ...link, url: `${config.publicUrl}/s/${link.token}` });
+  res.json({ ...link, url: `${workspacePublicUrl()}/s/${link.token}` });
 }));
 r.get('/share', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   res.json(await many(`SELECT s.*, p.name AS project_name, u.unit_no, l.name AS lead_name FROM share_links s JOIN projects p ON p.id = s.project_id

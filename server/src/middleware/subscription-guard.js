@@ -1,3 +1,5 @@
+import { hasSubscriptionAccess } from '../lib/subscription-plans.js';
+
 // Subscription Expiry & Paywall Enforcement Guard
 export function subscriptionGuard(req, res, next) {
   const tenant = req.tenant;
@@ -11,20 +13,13 @@ export function subscriptionGuard(req, res, next) {
     return next();
   }
 
-  const now = new Date();
-  const endsAt = tenant.subscription_ends_at ? new Date(tenant.subscription_ends_at) : null;
-  const hasValidExpiry = endsAt && Number.isFinite(endsAt.getTime());
-  const isExpired = !hasValidExpiry || now >= endsAt;
-
   // Read-only queries (GET) are permitted so builders don't lose view access to their data
-  if (req.method === 'GET') {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
     return next();
   }
 
   // Mutative actions (POST, PUT, PATCH, DELETE) are locked once subscription expires
-  const subscriptionActive = tenant.subscription_status === 'active';
-  const lifetimePlan = tenant.plan_type === 'lifetime';
-  if (!subscriptionActive || (!lifetimePlan && isExpired)) {
+  if (!hasSubscriptionAccess(tenant)) {
     return res.status(402).json({
       error: 'Your subscription or free trial has expired. Please choose a plan and submit renewal proof to continue updating records.',
       code: 'SUBSCRIPTION_EXPIRED',

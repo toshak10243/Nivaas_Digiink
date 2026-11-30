@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
-import { pool } from './db.js';
-import { requireAuth } from './lib/auth.js';
+import { masterDb, one, pool } from './db.js';
+import { h, requireAuth } from './lib/auth.js';
 import auth from './routes/auth.js';
 import core from './routes/core.js';
 import projects from './routes/projects.js';
@@ -16,11 +16,12 @@ import webhooks from './routes/webhooks.js';
 import billing from './routes/billing.js';
 import superadmin from './routes/superadmin.js';
 import privateFiles from './routes/private-files.js';
-import { tenantResolver } from './middleware/tenant-resolver.js';
+import { integrationTenantResolver, platformOnly, tenantResolver } from './middleware/tenant-resolver.js';
 import { subscriptionGuard } from './middleware/subscription-guard.js';
 import { startJobs } from './services/jobs.js';
 import { ensureDatabaseSchema } from '../db/setup-db.js';
-import { runMigrations } from '../db/migrations.js';
+import { migrateMasterLifecycle } from '../db/master-lifecycle.js';
+import { upgradeRegisteredTenants } from '../db/tenant-upgrades.js';
 
 const app = express();
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -32,8 +33,22 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '2mb', verify: (req, _r, buf) => { req.rawBody = buf; } }));
 
-// Resolve tenant context before routes that read or write tenant data.
-app.use(tenantResolver);
+let masterLifecycleReady;
+function ensureMasterLifecycle() {
+  masterLifecycleReady ??= migrateMasterLifecycle().catch(error => {
+    masterLifecycleReady = null;
+    throw error;
+  });
+  return masterLifecycleReady;
+}
+
+app.use('/api/superadmin', platformOnly, h(async (_req, _res, next) => {
+  await ensureMasterLifecycle();
+  next();
+}), superadmin);
+app.use('/api/superadmin', (_req, res) => res.status(404).json({ error: 'Platform endpoint not found' }));
+app.use(['/webhooks', '/bridge/leadsathi'], integrationTenantResolver);
+app.use(['/auth', '/api', '/p', '/private-files', '/uploads'], tenantResolver);
 
 // uploaded photos / videos (and the bundled sample media)
 const uploadHeaders = (res, _filePath) => {
@@ -44,20 +59,26 @@ const uploadHeaders = (res, _filePath) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
 };
 app.use('/uploads/private', (_req, res) => res.sendStatus(404));
+app.use('/uploads/payment-proofs', (_req, res) => res.sendStatus(404));
 app.use('/private-files', privateFiles);
-app.use('/uploads', express.static(config.uploadDir, { maxAge: '7d', fallthrough: true, setHeaders: uploadHeaders }));
 app.use('/uploads/sample', express.static(path.join(dir, '../uploads/sample'), { maxAge: '7d', setHeaders: uploadHeaders }));
+app.use('/uploads', h(async (req, res, next) => {
+  const match = /^\/([0-9a-f-]{36})\/[0-9a-f-]{36}\.[a-z0-9]+$/i.exec(req.path);
+  if (!match && !req.tenant) return next();
+  if (!match || !await one('SELECT id FROM orgs WHERE id::text=$1', [match[1]])) return res.sendStatus(404);
+  next();
+}), express.static(config.uploadDir, { maxAge: '7d', fallthrough: true, setHeaders: uploadHeaders }));
 
 app.use('/auth', auth);
 app.use('/webhooks', webhooks);
 app.use('/', pub);
-app.use('/api/superadmin', superadmin);
 app.use('/api/billing', requireAuth, billing);
 app.use('/api', requireAuth, subscriptionGuard, core, projects, sales, service);
 app.get('/health/live', (_req, res) => res.json({ ok: true }));
 app.get('/health/ready', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
+    if (config.saasMode) await masterDb.q('SELECT id FROM tenants LIMIT 1');
     res.json({ ok: true, database: 'ready' });
   } catch (err) {
     console.error('[health] database readiness check failed:', err.message);
@@ -89,7 +110,10 @@ try {
   fs.writeFileSync(uploadProbe, 'ok', { flag: 'wx' });
   fs.unlinkSync(uploadProbe);
   await ensureDatabaseSchema();
-  await runMigrations();
+  if (config.saasMode) {
+    await ensureMasterLifecycle();
+    await upgradeRegisteredTenants();
+  }
   console.log('Database migrations applied.');
 } catch (err) {
   console.error(`[startup] Storage/database initialization failed. API was not started: ${err.message}`);
@@ -99,7 +123,8 @@ try {
 const stopJobs = startJobs();
 const server = app.listen(config.port, () => {
   console.log(`Nivaas on :${config.port}`);
-  console.log(`WhatsApp webhook: ${config.publicUrl}/webhooks/whatsapp`);
+  const webhookOrigin = config.saasMode ? `https://${config.baseDomain}` : config.publicUrl;
+  console.log(`WhatsApp webhook: ${webhookOrigin}/webhooks/whatsapp`);
 });
 
 let shuttingDown = false;

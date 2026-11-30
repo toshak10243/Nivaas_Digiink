@@ -16,7 +16,8 @@ test('routes Messenger and Instagram inbound messages and delivery IDs separatel
   const parsed = parseMetaWebhook({ object: 'instagram', entry: [{ id: 'ig-account', messaging: [instagram] }] });
   assert.deepEqual(parsed.messages, [{ platform: 'instagram', accountId: 'ig-account', event: instagram }]);
   assert.deepEqual(parseMetaWebhook({ object: 'page', entry: [{ id: 'page', messaging: [messenger, { delivery: { mids: ['m1'] } }] }] }), {
-    leadAds: [], messages: [{ platform: 'messenger', accountId: 'page', event: messenger }], deliveryIds: ['m1'],
+    leadAds: [], messages: [{ platform: 'messenger', accountId: 'page', event: messenger }],
+    deliveries: [{ platform: 'messenger', accountId: 'page', id: 'm1' }],
   });
 });
 

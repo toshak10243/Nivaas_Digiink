@@ -1,4 +1,4 @@
-import { getActivePool, defaultPool, masterDb, runWithTenant, tenantStorage } from './lib/tenant-db.js';
+import { getActivePool, defaultPool, masterDb, masterPool, runWithTenant, tenantStorage } from './lib/tenant-db.js';
 
 // Export default pool for legacy references
 export const pool = defaultPool;
@@ -10,8 +10,13 @@ export const many = async (text, params) => (await getActivePool().query(text, p
 
 /** Run several statements atomically on the active tenant's database. */
 export async function tx(fn) {
-  const activePool = getActivePool();
-  const c = await activePool.connect();
+  return transaction(getActivePool(), fn);
+}
+
+export const masterTx = fn => transaction(masterPool, fn);
+
+async function transaction(pool, fn) {
+  const c = await pool.connect();
   try {
     await c.query('BEGIN');
     const helpers = {

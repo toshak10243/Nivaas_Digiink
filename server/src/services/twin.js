@@ -11,6 +11,7 @@ import { costSheet, inr } from '../lib/pricing.js';
 import { callGemini } from './gemini.js';
 import { sendEmail } from './mailer.js';
 import { config } from '../config.js';
+import { workspacePublicUrl } from '../lib/tenant-catalog.js';
 import { deliverPropertyMedia, detectMediaIntent, findMatchingMedia, resolveMediaProject } from './property-media.js';
 
 const twinOf = u => ({ mode: 'away', reply_after_min: 5, ...(u?.profile?.ai_twin || {}) });
@@ -30,7 +31,7 @@ export async function inbound(num, { from, name, text, extId }) {
   }
   const chat = await one(
     `INSERT INTO chats (org_id, lead_id, wa_number_id, agent_id) VALUES ($1,$2,$3,$4)
-     ON CONFLICT (lead_id, wa_number_id) DO UPDATE SET last_customer_at = now() RETURNING *`,
+     ON CONFLICT (lead_id, wa_number_id) DO UPDATE SET lead_id = EXCLUDED.lead_id RETURNING *`,
     [num.org_id, lead.id, num.id, agent?.id || null]);
   const saved = await one(`INSERT INTO chat_messages (chat_id, sender, body, ext_id) VALUES ($1,'customer',$2,$3) ON CONFLICT DO NOTHING RETURNING id`, [chat.id, text, extId || null]);
   if (!saved) return; // duplicate delivery
@@ -217,7 +218,7 @@ Return ONLY JSON:
       assets: mediaToSend, phone: meta.normPhone(lead.phone), email: lead.email,
       emailRequested: intent.emailRequested, whatsappRequested: intent.whatsappRequested,
       projectName: mediaProject?.name, bhk: intent.bhk,
-      publicUrl: config.publicUrl, emailConfigured: Boolean(config.smtp.host && config.smtp.user),
+      publicUrl: workspacePublicUrl(), emailConfigured: Boolean(config.smtp.host && config.smtp.user),
       sendImage: (to, url, caption) => meta.sendImage(chat, to, url, caption),
       sendVideo: (to, url, caption) => meta.sendVideo(chat, to, url, caption), sendEmail,
     });

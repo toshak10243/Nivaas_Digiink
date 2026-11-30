@@ -23,31 +23,32 @@ async function movePrivateFile(orgId, filename) {
   return `private/${orgId}/${filename}`;
 }
 
-async function privatizeLegacyUploads() {
-  const ticketFiles = await pool.query(`SELECT f.id, f.url, t.org_id FROM ticket_files f JOIN tickets t ON t.id = f.ticket_id WHERE f.url LIKE '/uploads/%'`);
+async function privatizeLegacyUploads(db) {
+  const ticketFiles = await db.query(`SELECT f.id, f.url, t.org_id FROM ticket_files f JOIN tickets t ON t.id = f.ticket_id WHERE f.url LIKE '/uploads/%'`);
   for (const row of ticketFiles.rows) {
     const filename = legacyUploadFilename(row.url, row.org_id);
     if (!filename) continue;
     const key = await movePrivateFile(row.org_id, filename);
-    await pool.query('UPDATE ticket_files SET url = $2 WHERE id = $1', [row.id, key]);
+    await db.query('UPDATE ticket_files SET url = $2 WHERE id = $1', [row.id, key]);
   }
 
-  const users = await pool.query(`SELECT id, org_id, profile FROM users WHERE profile ? 'avatar_url'`);
+  const users = await db.query(`SELECT id, org_id, profile FROM users WHERE profile ? 'avatar_url'`);
   for (const user of users.rows) {
     const filename = legacyUploadFilename(user.profile?.avatar_url, user.org_id);
     if (!filename) continue;
     const avatarPath = await movePrivateFile(user.org_id, filename);
     const profile = { ...user.profile, avatar_path: avatarPath };
     delete profile.avatar_url;
-    await pool.query('UPDATE users SET profile = $2 WHERE id = $1', [user.id, JSON.stringify(profile)]);
+    await db.query('UPDATE users SET profile = $2 WHERE id = $1', [user.id, JSON.stringify(profile)]);
   }
 }
 
-export async function runMigrations() {
-  await pool.query(`
+export async function runMigrations(db = pool) {
+  await db.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
 
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS followup_at timestamptz;
+    CREATE INDEX IF NOT EXISTS leads_followup ON leads(org_id, followup_at);
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS followup_type text DEFAULT 'call';
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS followup_note text;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS whatsapp_consent text NOT NULL DEFAULT 'unknown';
@@ -94,7 +95,7 @@ export async function runMigrations() {
 
     DO $$
     BEGIN
-      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'site_visits_status_check') THEN
+      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'site_visits_status_check' AND conrelid='site_visits'::regclass) THEN
         ALTER TABLE site_visits DROP CONSTRAINT site_visits_status_check;
       END IF;
     END $$;
@@ -115,7 +116,7 @@ export async function runMigrations() {
     ALTER TABLE site_visits ADD COLUMN IF NOT EXISTS chat_id uuid REFERENCES chats(id) ON DELETE SET NULL;
     ALTER TABLE site_visits ADD COLUMN IF NOT EXISTS confirmation_note text;
     DO $$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'site_visits_chat_id_fkey') THEN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'site_visits_chat_id_fkey' AND conrelid='site_visits'::regclass) THEN
         ALTER TABLE site_visits ADD CONSTRAINT site_visits_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE SET NULL;
       END IF;
     END $$;
@@ -192,7 +193,7 @@ export async function runMigrations() {
     ALTER TABLE ticket_files ADD COLUMN IF NOT EXISTS comment_id uuid REFERENCES ticket_comments(id) ON DELETE CASCADE;
     CREATE INDEX IF NOT EXISTS ticket_files_comment ON ticket_files(comment_id);
   `);
-  await privatizeLegacyUploads();
+  await privatizeLegacyUploads(db);
   console.log('✓ Database migrations applied');
 }
 

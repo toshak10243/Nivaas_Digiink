@@ -126,7 +126,27 @@ Use strong unique secrets in deployed environments. Do not commit `.env` files o
 
 `npm run db:init` creates or updates the application schema. The API also applies migrations during startup.
 
-For a multi-tenant SaaS installation, `npm run db:init:master` initializes the separate control-plane database used for tenants, subscriptions, and platform settings. On first setup, set `SUPERADMIN_INITIAL_NAME`, `SUPERADMIN_INITIAL_EMAIL`, and a unique `SUPERADMIN_INITIAL_PASSWORD` of at least 16 characters. Remove the password variable after initialization. Re-running initialization also replaces the legacy `admin@nivaas.space` bootstrap account if present.
+For a multi-tenant SaaS installation, `npm run db:init:master` initializes the separate control-plane database used for tenants, subscriptions, and platform settings. On first setup, set `SUPERADMIN_INITIAL_NAME`, `SUPERADMIN_INITIAL_EMAIL`, and a unique `SUPERADMIN_INITIAL_PASSWORD` of at least 16 characters and at most 72 UTF-8 bytes. Remove the password variable after initialization. Re-running initialization also replaces the legacy `admin@nivaas.space` bootstrap account if present.
+
+The platform portal uses `https://admin.<BASE_DOMAIN>`. Locally, open `http://localhost:5180/superadmin`. Builders sign in at their own `https://<slug>.<BASE_DOMAIN>` host.
+
+To adopt an existing builder database, point `DATABASE_URL` at that database and register it from the `server` directory. The command uses the builder and active admin already in the database.
+
+```sh
+npm run tenant:register-existing -- <slug> <existing-admin-email> <plan> <expiry-ISO>
+```
+
+Set `SAAS_MODE=true` after registration and hostname setup. Set `SAAS_DEFAULT_TENANT` to a registered slug only if the root hostname should open that workspace. `MASTER_DATABASE_URL` can override the default `nivaas_master` database. When moving a builder to its tenant hostname, sign in again and regenerate private file links.
+
+SaaS startup applies pending schema changes to the master catalog and each registered workspace. If an upgrade fails, startup reports the affected workspace and stops so it cannot serve traffic with an incomplete schema.
+
+Scheduled jobs run in each active workspace database. Future runs skip suspended, expired, and deletion-scheduled workspaces. A database lock prevents concurrent runs for the same workspace across API instances.
+
+Open **Settings → LeadSathi & WhatsApp** for workspace callback URLs. Share links and emailed property media use the configured custom domain, or the workspace subdomain. Serve these hostnames over HTTPS and preserve the original `Host` header at the reverse proxy. For a Meta app serving multiple workspaces, use the shared `/webhooks/whatsapp` or `/webhooks/meta` callback on `BASE_DOMAIN`. The shared callbacks verify the app signature and look up each connected number, Facebook Page, or Instagram account across registered workspace databases. Keep each provider asset connected to one workspace. Ambiguous events are ignored, and a failed lookup returns a retryable `503`. Existing LeadSathi URLs on the base domain resolve using the organization ID and current bridge secret.
+
+In Super Admin, open a workspace's details to retry a failed setup. A repeated create request for the same workspace returns its existing registration. If the first successful response was lost, use **Reset Password** to issue new temporary credentials.
+
+To remove a workspace, suspend it and schedule deletion. You can cancel during the seven-day recovery period. Finalization requires the exact workspace slug and the reference to a backup you've verified. It removes a database created and marked by the provisioner. For an existing database registered with `tenant:register-existing`, finalization removes workspace access and preserves the database. The catalog record, billing history, and uploads are retained.
 
 Subscription payment destinations are managed in the platform admin settings. They remain hidden and payment-proof submission stays disabled until an administrator enters and explicitly verifies valid UPI and bank details. No sample bank or UPI values are used as fallbacks.
 
@@ -139,12 +159,14 @@ npm test
 npm run check:syntax
 npm run test:fast
 npm run verify:local
+npm run test:saas:acceptance
 ```
 
 - `npm test` runs unit tests without a database.
 - `npm run check:syntax` parses server JavaScript and client JavaScript/JSX.
 - `npm run test:fast` builds the client and runs syntax and unit checks.
-- `npm run verify:local` runs all checks and the API integration suite. It creates a uniquely named temporary database on local PostgreSQL using `server/.env` `DATABASE_URL`, then removes it. The local database account needs permission to create and drop databases.
+- `npm run verify:local` runs the build, syntax, unit, and API integration checks with temporary databases on local PostgreSQL. The account in `server/.env` `DATABASE_URL` needs permission to create and drop test databases.
+- `npm run test:saas:acceptance` provisions two builders through the Super Admin API and verifies workspace and buyer access, renewals, provider callbacks, visit reminders, and independent recovery. It uses simulated provider responses and disposable PostgreSQL databases. Install `pg_dump` and `pg_restore` or set `PG_BIN` to their directory.
 
 For CI or a separately provisioned PostgreSQL test database, set `TEST_DATABASE_URL` to a dedicated database name ending in `_test`, `_testing`, or `_integration`, then run:
 
@@ -175,11 +197,38 @@ A Docker Compose deployment is provided in `docker-compose.yml`:
    docker compose logs -f app
    ```
 
-The API serves the built client when `client/dist` exists. The Vite development server is not needed in production. Configure a reverse proxy and HTTPS for public access; keep PostgreSQL and the API port private to the application host/network.
+The API serves the built client when `client/dist` exists. Keep PostgreSQL and port `4100` private to the application host/network. For a new SaaS deployment, start the database and build the app image first, then initialize the master catalog and initial platform account before starting the app.
+
+```bash
+docker compose up -d --wait db
+docker compose build app
+docker compose run --rm --no-deps app npm run db:init:master
+docker compose up -d --wait app
+```
+
+### Tenant DNS and TLS
+
+1. Set `SAAS_MODE=true`, `BASE_DOMAIN` to your SaaS hostname, and `PUBLIC_URL` to its HTTPS origin. In DNS, point both the base hostname and `*.<BASE_DOMAIN>` at the proxy. Publish an AAAA record only when the proxy also serves that hostname over IPv6.
+2. Use an ACME client with your DNS provider’s DNS-01 plugin to issue and automatically renew a certificate for `<BASE_DOMAIN>` **and** `*.<BASE_DOMAIN>`. Configure renewal to run `nginx -t && systemctl reload nginx` after replacing the certificate. A wildcard covers `admin.<BASE_DOMAIN>` and each single-label tenant hostname. [Let’s Encrypt DNS-01 documentation](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge)
+3. Install [the Nginx config](deploy/nginx.conf) in the `http` context and [the proxy snippet](deploy/nginx-proxy.conf) at `/etc/nginx/snippets/nivaas-proxy.conf`. Replace the example hostname and certificate paths and remove any competing default listener on this VPS. Add IPv6 listeners for the configured ports if you published AAAA. Check `nginx -t` before reloading. Nginx forwards the original hostname so the app can resolve the workspace.
+4. For a builder-owned custom domain, verify DNS ownership, point it at the proxy, and install a dedicated TLS virtual host using that exact hostname, its own certificate, and the same proxy snippet. Give it an HTTP redirect if desired. Exercise HTTPS before setting `custom_domain` in the catalog. The platform wildcard does not cover external domains.
+
+Run the smoke check below for the base hostname, `admin.<BASE_DOMAIN>`, a tenant subdomain, and any configured custom domain. Sign in separately on the platform and tenant hosts. Super Admin sessions now expire after one hour and are revoked on logout, account deactivation, or a password or role change. Existing Super Admin JWTs require a fresh sign-in after upgrading.
 
 ### Backups and recovery
 
-Run `deploy/backup.sh` daily from the repository directory. It backs up PostgreSQL and uploaded files, verifies both archives, writes a SHA-256 manifest, and prevents overlapping runs. Set `BACKUP_DIR` to choose the backup directory and `BACKUP_RETENTION_DAYS` to change the default 14-day retention. Store a second copy off the application host; local backups alone do not protect against host or disk loss. Before restoring, copy both archives and the matching `.sha256` manifest into `BACKUP_DIR`, then run `bash deploy/restore.sh YYYY-MM-DD`. The restore script checks available checksums and archive paths before asking for confirmation because restore replaces production data.
+Run `bash deploy/backup.sh` daily for the supplied Docker Compose deployment. It creates a timestamped bundle containing the application database, master catalog, registered tenant databases, and uploaded files including receipts. Bundles include an inventory and SHA-256 checksums. Super Admin sessions are excluded, so recovery requires fresh sign-in. Set `BACKUP_DIR` to choose the destination and `BACKUP_RETENTION_DAYS` to change the default 14-day retention. Encrypt and keep a copy off-host with restricted access.
+
+Online dumps capture each database separately. Set `BACKUP_QUIESCE=1` in a maintenance window to stop the app during backup for a consistent database and uploads set. The scripts target the Compose PostgreSQL cluster. Deployments with external databases need equivalent backups from their database provider.
+
+Copy the complete bundle into `BACKUP_DIR`, build the app image, and start the target Compose database. Use the same application and master database names on the target as in the bundle.
+
+```bash
+bash deploy/restore.sh --check YYYY-MM-DD
+bash deploy/restore.sh YYYY-MM-DD
+```
+
+Pass the exact bundle directory name to select a specific run. `--check` restores the archives into temporary databases, verifies catalog references, and leaves current data untouched. A confirmed restore stages all databases and uploads before switching over. It retains previous databases under the printed `nivaas_previous_*` names and previous uploads under the printed `.nivaas-previous-*` directory. Keep them until the health check, platform login, tenant login, and sample private downloads pass. A failed cutover leaves the app stopped for inspection. Legacy paired `.sql.gz` and `.tar.gz` backups predate tenant recovery. Restore their SQL and uploads into an isolated standalone environment if they are needed.
 
 ## Health endpoints
 

@@ -1,47 +1,27 @@
 // Subdomain Tenant Resolver Middleware
-import { masterDb, runWithTenant, defaultPool } from '../lib/tenant-db.js';
+import { masterDb, runWithTenant } from '../lib/tenant-db.js';
 import { config } from '../config.js';
+import { isTenantDomain } from '../lib/tenant-catalog.js';
 
-// Cache tenant lookups for 60 seconds to avoid hitting master DB on every microsecond request
-const tenantCache = new Map(); // slug -> { tenant, expiresAt }
-
-export async function lookupTenantBySlug(slug) {
-  if (!slug) return null;
-  const now = Date.now();
-  const cached = tenantCache.get(slug);
-  if (cached && cached.expiresAt > now) {
-    return cached.tenant;
-  }
-
-  const tenant = await masterDb.one(
-    `SELECT * FROM tenants WHERE slug = $1 OR custom_domain = $1`,
-    [slug]
-  );
-
-  if (tenant) {
-    tenantCache.set(slug, { tenant, expiresAt: now + 60000 });
-  }
-  return tenant;
-}
-
-export function clearTenantCache(slug) {
-  if (slug) tenantCache.delete(slug);
-  else tenantCache.clear();
+// Read the catalog on every request so suspension takes effect across app instances.
+async function lookupTenantBySlug(slug) {
+  return masterDb.one('SELECT * FROM tenants WHERE slug = $1 OR lower(custom_domain) = $1', [slug]);
 }
 
 const normalizeHost = value => String(value || '').trim().toLowerCase().replace(/\.$/, '').split(':')[0];
 const validTenantSlug = value => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
 
 export function getTenantIdentifier(req, baseDomain = config.baseDomain) {
-  const host = normalizeHost(req.headers?.['x-forwarded-host'] || req.headers?.host);
+  const host = normalizeHost(req.headers?.host);
   const normalizedBaseDomain = normalizeHost(baseDomain);
   if (host && host.endsWith(`.${normalizedBaseDomain}`)) {
     return { slug: host.slice(0, -(normalizedBaseDomain.length + 1)), source: 'host' };
   }
-  if (req.headers?.['x-tenant-slug'] !== undefined) {
+  const localSelector = process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1', ''].includes(host);
+  if (localSelector && req.headers?.['x-tenant-slug'] !== undefined) {
     return { slug: String(req.headers['x-tenant-slug']).trim().toLowerCase(), source: 'header' };
   }
-  if (req.query?._tenant !== undefined) {
+  if (localSelector && req.query?._tenant !== undefined) {
     return { slug: String(req.query._tenant).trim().toLowerCase(), source: 'query' };
   }
   // Custom domains are looked up by their full host name.
@@ -56,52 +36,51 @@ export function getTenantIdentifier(req, baseDomain = config.baseDomain) {
  * sets req.tenant, and wraps the request chain in AsyncLocalStorage runWithTenant().
  */
 export async function tenantResolver(req, res, next) {
-  const { slug, source } = getTenantIdentifier(req);
+  let { slug, source } = getTenantIdentifier(req);
+  const host = normalizeHost(req.headers?.host);
+  if (host === `admin.${config.baseDomain}`) return res.status(404).json({ error: 'Tenant workspace unavailable on this hostname' });
+  if (source === 'host' && slug === 'www') { slug = null; source = null; }
+  if (!slug && !source && config.saasMode) slug = config.defaultTenantSlug;
+  if (!slug && !source && !config.saasMode) return runWithTenant(null, next);
+  if (!slug || slug === 'admin' || slug === 'www') return res.status(404).json({ error: 'Tenant not found' });
 
-  // If host is the superadmin subdomain (e.g. admin.nivaas.space)
-  if (slug === 'admin') {
-    req.isSuperAdminPortal = true;
-    return next();
+  const isCustomDomain = source === 'custom-domain';
+  if ((!isCustomDomain && !validTenantSlug(slug)) || (isCustomDomain && !isTenantDomain(slug))) {
+    return res.status(400).json({ error: 'Invalid tenant identifier' });
   }
-
-  let tenant = null;
-  if (slug && slug !== 'www') {
-    const isCustomDomain = source === 'custom-domain';
-    if ((!isCustomDomain && !validTenantSlug(slug)) || (isCustomDomain && !/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(slug))) {
-      return res.status(400).json({ error: 'Invalid tenant identifier' });
-    }
-    try {
-      tenant = await lookupTenantBySlug(slug);
-    } catch (err) {
-      console.error('[tenant-resolver] Failed to lookup tenant:', err.message);
-      return res.status(503).json({ error: 'Tenant lookup is temporarily unavailable' });
-    }
-    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+  let tenant;
+  try {
+    tenant = await lookupTenantBySlug(slug);
+  } catch (err) {
+    console.error('[tenant-resolver] Failed to lookup tenant:', err.message);
+    return res.status(503).json({ error: 'Tenant lookup is temporarily unavailable' });
   }
-
-  // If no specific tenant found, fallback to default tenant (sgdevelopers -> nivaas)
-  // This keeps legacy root URL / testing 100% operational
-  if (!tenant) {
-    tenant = {
-      id: '8480a397-fb89-44d7-abc0-df9823c95c10',
-      name: 'Shree Ganesh Developers',
-      slug: 'sgdevelopers',
-      // Integration tests point DATABASE_URL at a temporary database/schema.
-      // Keep their HTTP requests on that database instead of the local default.
-      db_name: process.env.NODE_ENV === 'test'
-        ? decodeURIComponent(new URL(config.databaseUrl).pathname.replace(/^\//, ''))
-        : 'nivaas',
-      plan_type: 'yearly',
-      subscription_status: 'active',
-      subscription_ends_at: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString(),
-    };
-  }
-
+  if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+  if (tenant.deletion_state === 'deleted') return res.status(404).json({ error: 'Tenant not found' });
+  if (tenant.provisioning_state && tenant.provisioning_state !== 'ready') return res.status(503).json({ error: 'Workspace setup is pending' });
+  if (tenant.deletion_state && tenant.deletion_state !== 'none') return res.status(403).json({ error: 'Workspace is suspended' });
+  if (tenant.subscription_status === 'suspended') return res.status(403).json({ error: 'Workspace is suspended' });
   req.tenant = tenant;
 
   // Run the rest of the request within this tenant's isolated DB context
   runWithTenant(tenant, () => {
     next();
   });
+}
+
+export function integrationTenantResolver(req, res, next) {
+  const host = normalizeHost(req.headers?.host);
+  if (config.saasMode && (host === config.baseDomain || host === `www.${config.baseDomain}`)) {
+    req.sharedIntegration = true;
+    return runWithTenant(null, next);
+  }
+  return tenantResolver(req, res, next);
+}
+
+export function platformOnly(req, res, next) {
+  const host = normalizeHost(req.headers?.host);
+  const local = process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1'].includes(host);
+  if (host === `admin.${config.baseDomain}` || (local && !req.headers['x-tenant-slug'] && req.query?._tenant === undefined)) return next();
+  return res.status(404).json({ error: 'Platform portal unavailable on this hostname' });
 }
 

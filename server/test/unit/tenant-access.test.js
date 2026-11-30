@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clearTenantCache, getTenantIdentifier, tenantResolver } from '../../src/middleware/tenant-resolver.js';
+import { getTenantIdentifier, tenantResolver } from '../../src/middleware/tenant-resolver.js';
 import { masterDb } from '../../src/lib/tenant-db.js';
 import { subscriptionGuard } from '../../src/middleware/subscription-guard.js';
 
@@ -38,7 +38,6 @@ test('tenant resolver identifies subdomains, custom domains, and explicit API te
 test('tenant resolver fails closed for an unknown explicit tenant instead of using the default database', async () => {
   const originalLookup = masterDb.one;
   masterDb.one = async () => null;
-  clearTenantCache();
   const req = { headers: { host: 'localhost:4100', 'x-tenant-slug': 'missing-tenant' }, query: {} };
   let status;
   let body;
@@ -51,7 +50,6 @@ test('tenant resolver fails closed for an unknown explicit tenant instead of usi
     await tenantResolver(req, res, () => { nextCalled = true; });
   } finally {
     masterDb.one = originalLookup;
-    clearTenantCache();
   }
   assert.equal(status, 404);
   assert.equal(body.error, 'Tenant not found');
@@ -61,7 +59,6 @@ test('tenant resolver fails closed for an unknown explicit tenant instead of usi
 test('tenant resolver reports master database lookup failures instead of falling back', async () => {
   const originalLookup = masterDb.one;
   masterDb.one = async () => { throw new Error('master database unavailable'); };
-  clearTenantCache();
   const req = { headers: { host: 'missing.nivaas.space' }, query: {} };
   let status;
   let body;
@@ -74,7 +71,6 @@ test('tenant resolver reports master database lookup failures instead of falling
     await tenantResolver(req, res, () => { nextCalled = true; });
   } finally {
     masterDb.one = originalLookup;
-    clearTenantCache();
   }
   assert.equal(status, 503);
   assert.equal(body.error, 'Tenant lookup is temporarily unavailable');
@@ -93,9 +89,14 @@ test('subscription guard blocks writes for expired active tenants', () => {
 });
 
 test('subscription guard blocks writes for inactive tenants before expiry', () => {
-  const result = runGuard({ subscription_status: 'pending_verification', subscription_ends_at: future });
+  const result = runGuard({ subscription_status: 'suspended', subscription_ends_at: future });
   assert.equal(result.status, 402);
   assert.equal(result.nextCalled, false);
+});
+
+test('legacy payments under review keep access until the existing subscription expires', () => {
+  assert.equal(runGuard({ subscription_status: 'pending_verification', subscription_ends_at: future }).nextCalled, true);
+  assert.equal(runGuard({ subscription_status: 'pending_verification', subscription_ends_at: past }).status, 402);
 });
 
 test('subscription guard blocks missing or malformed expiry dates for active non-lifetime plans', () => {
@@ -108,5 +109,6 @@ test('subscription guard blocks missing or malformed expiry dates for active non
 
 test('subscription guard allows lifetime plan writes and read-only access after expiry', () => {
   assert.equal(runGuard({ subscription_status: 'active', plan_type: 'lifetime', subscription_ends_at: past }).nextCalled, true);
+  assert.equal(runGuard({ subscription_status: 'active', plan_type: 'enterprise', subscription_ends_at: past }).nextCalled, true);
   assert.equal(runGuard({ subscription_status: 'suspended', subscription_ends_at: past }, 'GET').nextCalled, true);
 });

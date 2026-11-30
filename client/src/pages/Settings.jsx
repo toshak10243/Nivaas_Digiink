@@ -72,6 +72,9 @@ export default function Settings({ me, say, reloadMe }) {
   );
 }
 const Row = ({ l, d, children }) => <div className="setrow"><div><b>{l}</b>{d && <span>{d}</span>}</div><div className="ctl">{children}</div></div>;
+const SharedCallback = ({ url, say }) => url && <Field label="Shared Meta app callback URL">
+  <div className="sharebox"><span className="mono" style={{ wordBreak: 'break-all' }}>{url}</span><button className="btn sm" onClick={() => copyText(url, say)}><Icon name="copy" />Copy</button></div>
+</Field>;
 
 function Integrations({ say }) {
   const [d, reload] = useLoad(() => api.get('/api/integrations'), []);
@@ -92,6 +95,7 @@ function Integrations({ say }) {
       <section className="card"><div className="card-h" style={{ flexDirection: 'column', alignItems: 'flex-start' }}><h3>Facebook &amp; Instagram Lead Ads</h3><span className="muted">Connect a Facebook Page that owns your lead forms. Instagram Lead Ads linked to this Page can use the same webhook.</span></div>
         <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="kgrid"><Field label="Meta webhook URL"><div className="sharebox"><span className="mono" style={{ wordBreak: 'break-all' }}>{d.meta.webhook_url}</span><button className="btn sm" onClick={() => copyText(d.meta.webhook_url, say)}><Icon name="copy" />Copy</button></div></Field><Field label="Webhook verify token"><div className="sharebox"><span className="mono">{d.meta.verify_token}</span></div></Field></div>
+          <SharedCallback url={d.meta.shared_webhook_url} say={say} />
           <p className="hint">Signature validation: {d.meta.app_secret_configured ? 'configured' : 'not configured — set META_APP_SECRET before subscribing the webhook'}. Subscribe Facebook Pages to <b>leadgen</b> and <b>messages</b>; subscribe Instagram messaging for the connected professional account. Meta app review, Page messaging/Lead Ads permissions, and a Page token are required for production.</p>
           <p className="hint">WhatsApp site-visit reminder template: {d.meta.visit_reminder_template_configured ? <><b>{d.meta.visit_reminder_template}</b> ({d.meta.visit_reminder_template_language}) configured. Its approved body needs numbered values {'{{1}}'} through {'{{5}}'} for buyer, project, date/time, address, and map link.</> : <>not configured. Set <code>WA_VISIT_REMINDER_TEMPLATE</code> and <code>WA_VISIT_REMINDER_TEMPLATE_LANG</code> on the server to an approved template.</>}</p>
           <div className="list">{d.meta.pages.map(page => <div className="lrow" key={page.id}><Icon name="building" style={{ width: 18, height: 18 }} /><b style={{ flex: 1 }}>{page.page_name || page.page_id}</b><span className="muted">Page {page.page_id}{page.instagram_account_id ? ` · Instagram ${page.instagram_account_id}` : ''} · token {page.token_configured ? 'saved' : 'missing'}</span><button className="iconbtn" aria-label="Disconnect Facebook Page" onClick={async () => { await api.del('/api/integrations/meta-pages/' + page.id); reload(); say('Meta account disconnected'); }}><Icon name="trash" /></button></div>)}</div>
@@ -107,6 +111,7 @@ function Integrations({ say }) {
       <section className="card"><div className="card-h" style={{ flexDirection: 'column', alignItems: 'flex-start' }}><h3>WhatsApp numbers</h3><span className="muted">One WhatsApp Business account, many numbers: a main number plus one per sales agent for their AI twin.</span></div>
         <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="kgrid"><Field label="Webhook URL (Meta → WhatsApp → Configuration)"><div className="sharebox"><span className="mono">{d.whatsapp.webhook_url}</span></div></Field><Field label="Verify token"><div className="sharebox"><span className="mono">{d.whatsapp.verify_token}</span></div></Field><Field label="Webhook endpoint"><div className="sharebox">{d.whatsapp.webhook_enabled ? 'Enabled on server' : 'Disabled — configure server webhook settings'}</div></Field></div>
+          <SharedCallback url={d.whatsapp.shared_webhook_url} say={say} />
           <div className="list">{d.whatsapp.numbers.map(n => <div key={n.id} className="lrow"><Icon name="wa" style={{ width: 18, height: 18 }} /><b style={{ flex: 1 }}>{n.display || n.phone_number_id}</b><span className="muted">{n.agent ? `${n.agent} · AI twin` : 'Main number'} · {n.waba_id ? 'WABA ID set' : 'WABA ID missing'}</span><button className="btn sm ghost" onClick={() => editNumber(n)}>Configure</button><button className="iconbtn" aria-label="Remove" onClick={async () => { await api.del('/api/integrations/whatsapp/' + n.id); reload(); }}><Icon name="trash" /></button></div>)}</div>
           <b>{editingNumber ? 'Update WhatsApp number' : 'Connect a number'}</b>
           <div className="kgrid">

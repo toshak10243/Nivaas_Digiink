@@ -15,6 +15,11 @@ const port = Number(process.env.PORT || 4100);
 const maxUploadMb = Number(process.env.MAX_UPLOAD_MB || 60);
 const uploadDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
 const baseDomain = String(process.env.BASE_DOMAIN || 'nivaas.space').trim().toLowerCase();
+const saasMode = process.env.SAAS_MODE === 'true';
+const defaultTenantSlug = (process.env.SAAS_DEFAULT_TENANT || '').trim().toLowerCase();
+if (defaultTenantSlug && (!/^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/.test(defaultTenantSlug) || ['admin', 'www'].includes(defaultTenantSlug))) {
+  throw new Error('[config] SAAS_DEFAULT_TENANT must be a valid tenant slug.');
+}
 const webhookSetting = String(process.env.WHATSAPP_WEBHOOK_ENABLED || 'false').trim().toLowerCase();
 if (!['true', 'false'].includes(webhookSetting)) {
   throw new Error('[config] WHATSAPP_WEBHOOK_ENABLED must be true or false.');
@@ -64,6 +69,9 @@ export const config = {
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   },
   baseDomain,
+  saasMode,
+  defaultTenantSlug,
+  masterDatabaseUrl: process.env.MASTER_DATABASE_URL || '',
   smtp: {
     host: process.env.SMTP_HOST || process.env.MAIL_HOST || '',
     port: Number(process.env.SMTP_PORT || process.env.MAIL_PORT || 587),

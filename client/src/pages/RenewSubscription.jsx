@@ -4,7 +4,8 @@ import { Icon, Modal } from '../components/ui.jsx';
 
 export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRenewed, say }) {
   const [plans, setPlans] = useState([]);
-  const [selectedPlan, setSelectedPlan] = useState('half_yearly');
+  const [selectedPlan, setSelectedPlan] = useState('');
+  const [planError, setPlanError] = useState('');
   const [utrNumber, setUtrNumber] = useState('');
   const [paymentMode, setPaymentMode] = useState('upi');
   const [file, setFile] = useState(null);
@@ -13,16 +14,24 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
   const [copiedKey, setCopiedKey] = useState('');
 
   useEffect(() => {
-    if (isOpen) {
-      api.get('/api/billing/plans').then(res => {
-        if (res.plans) setPlans(res.plans.filter(p => p.id !== 'trial'));
-      }).catch(() => {});
-    }
+    if (!isOpen) return;
+    let current = true;
+    setPlans([]);
+    setPlanError('');
+    api.get('/api/billing/plans').then(({ plans: available }) => {
+      if (!current) return;
+      setPlans(available);
+      setSelectedPlan(previous => available.some(plan => plan.id === previous) ? previous :
+        (available.find(plan => plan.popular) || available[0])?.id || '');
+      if (!available.length) setPlanError('No paid plans are available.');
+    }).catch(error => { if (current) setPlanError(error.message); });
+    return () => { current = false; };
   }, [isOpen]);
+  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
 
   if (!isOpen) return null;
 
-  const currentPlan = plans.find(p => p.id === selectedPlan) || plans[1] || plans[0];
+  const currentPlan = plans.find(p => p.id === selectedPlan);
   const pending = billing?.pending_payment;
   const methods = billing?.payment_methods;
 
@@ -47,6 +56,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (pending || billing?.is_lifetime || !currentPlan) return;
     if (!methods) {
       say?.('Subscription payment destinations have not been configured and verified yet.');
       return;
@@ -63,8 +73,9 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
     setSubmitting(true);
     try {
       const fd = new FormData();
-      fd.append('plan_type', selectedPlan);
-      fd.append('amount', currentPlan?.price || 0);
+      fd.append('plan_type', currentPlan.id);
+      fd.append('amount', currentPlan.price);
+      fd.append('duration_days', currentPlan.durationDays);
       fd.append('utr_number', utrNumber.trim());
       fd.append('payment_mode', paymentMode);
       fd.append('screenshot', file);
@@ -127,12 +138,24 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
               <Icon name="clock" /> Payment Verification In Progress
             </div>
             <p style={{ margin: '4px 0 0', color: '#fef08a', fontSize: 12.5, lineHeight: 1.5 }}>
-              Your payment proof for <b>{pending.plan_type?.toUpperCase()}</b> (UTR: <code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{pending.utr_number}</code>) is currently under review by our team. Your workspace will be activated automatically within 1–2 hours.
+              Your receipt is under review. {billing?.is_expired ? 'Editing will resume once payment is approved.' : 'You can keep using your workspace until the current subscription expires.'}
             </p>
+            {pending.receipt_url && <button type="button" className="btn" onClick={async () => {
+              try {
+                const file = await api.getBlob(pending.receipt_url);
+                const url = URL.createObjectURL(file);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'payment-receipt.' + (file.type === 'application/pdf' ? 'pdf' : file.type.split('/')[1] || 'png');
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              } catch (error) { say?.(error.message); }
+            }}>Download receipt</button>}
           </div>
         )}
 
-        {/* Pricing Cards Grid */}
+        {planError && <p role="alert">{planError}</p>}
+        {billing?.is_lifetime && <p>This workspace has lifetime access.</p>}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 24 }}>
           {plans.map(p => {
             const isSelected = selectedPlan === p.id;
@@ -157,7 +180,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     MOST POPULAR
                   </span>
                 )}
-                {p.id === 'lifetime' && (
+                {p.lifetime && (
                   <span style={{ position: 'absolute', top: -10, right: 12, background: '#10b981', color: '#fff', fontSize: 10, fontWeight: 800, padding: '2px 8px', borderRadius: 9999 }}>
                     VIP DEAL
                   </span>
@@ -188,7 +211,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 24, alignItems: 'start' }}>
             
             {/* Left Column: Bank & UPI Info */}
-            {methods ? <div>
+            {methods && currentPlan && !pending && !billing?.is_lifetime ? <div>
               <h3 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 700, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Icon name="receipt" /> Step 1: Pay ₹{(currentPlan?.price || 0).toLocaleString('en-IN')} via UPI or NEFT
               </h3>
@@ -237,7 +260,10 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                 </div>
               </div>
             </div> : <div role="status" style={{ border: '1px solid #f59e0b', borderRadius: 8, padding: 16, color: '#fcd34d', lineHeight: 1.5 }}>
-              Subscription payment destinations are not configured and verified yet. Please contact support before making a payment.
+              {pending ? 'Wait for the current review before sending another receipt.' : billing?.is_lifetime
+                ? 'No renewal payment is due.' : !methods
+                  ? 'Contact support before paying. The payment destinations have not been verified.'
+                  : 'Select an available plan to see payment instructions.'}
             </div>}
 
             {/* Right Column: Upload Proof Form */}
@@ -302,7 +328,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
               <button
                 type="submit"
                 className="btn sun"
-                disabled={submitting || !methods}
+                disabled={submitting || !methods || !currentPlan || !!pending || !!billing?.is_lifetime}
                 style={{ width: '100%', padding: '12px 16px', fontSize: 14, fontWeight: 700 }}
               >
                 {submitting ? 'Submitting Proof…' : `Submit Proof for ₹${(currentPlan?.price || 0).toLocaleString('en-IN')}`}

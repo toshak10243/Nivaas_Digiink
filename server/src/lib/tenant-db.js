@@ -14,7 +14,7 @@ function getBaseDbUrl() {
   return config.databaseUrl || 'postgres://postgres:postgres@localhost:5432/nivaas';
 }
 
-function deriveDbUrl(dbName) {
+export function deriveDbUrl(dbName) {
   const base = getBaseDbUrl();
   try {
     const parsed = new URL(base);

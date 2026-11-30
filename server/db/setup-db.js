@@ -3,8 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
+import { runMigrations } from './migrations.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
+
+// The same upgrade path is used for fresh databases and existing workspaces.
+export async function migrateTenantDatabase(client) {
+  await client.query('BEGIN');
+  try {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('nivaas:tenant-schema'))");
+    const schema = fs.readFileSync(path.join(dir, 'schema.sql'), 'utf8');
+    await client.query(schema);
+    await runMigrations(client);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
 
 export async function ensureDatabaseSchema(rawUrl = process.env.DATABASE_URL) {
   if (!rawUrl) throw new Error('DATABASE_URL is required to initialize the Nivaas database.');
@@ -34,8 +50,7 @@ export async function ensureDatabaseSchema(rawUrl = process.env.DATABASE_URL) {
   const targetClient = new pg.Client({ connectionString: rawUrl });
   try {
     await targetClient.connect();
-    const schemaSql = fs.readFileSync(path.join(dir, 'schema.sql'), 'utf8');
-    await targetClient.query(schemaSql);
+    await migrateTenantDatabase(targetClient);
     console.log('Tables and schema initialized successfully.');
   } catch (err) {
     throw new Error(`Could not initialize schema in "${dbName}": ${err.message}`, { cause: err });

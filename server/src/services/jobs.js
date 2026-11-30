@@ -1,5 +1,7 @@
 // Background jobs, every minute: AI twin take-overs, lead re-routing, expired holds, ticket SLA alerts.
-import { many, one, q } from '../db.js';
+import { many, one, q, runWithTenant, tenantStorage } from '../db.js';
+import { getActivePool } from '../lib/tenant-db.js';
+import { catalogWorkspaces, forWorkspaceBatches, workspaceCanAutomate } from '../lib/tenant-catalog.js';
 import { reply } from './twin.js';
 import { reassignStale } from './routing.js';
 import { notify } from './notify.js';
@@ -9,7 +11,7 @@ import { config } from '../config.js';
 import * as meta from './meta.js';
 import { visitReminderTemplateValues } from './visit-reminder.js';
 
-let paymentAlertsCheckedOn = null;
+const paymentAlertsCheckedOn = new Map();
 const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 
 async function twinTakeovers() {
@@ -37,8 +39,9 @@ async function ticketSla() {
 }
 
 async function buyerPaymentDeadlines() {
+  const workspace = tenantStorage.getStore()?.tenant?.id || 'standalone';
   const todayRow = await one(`SELECT CURRENT_DATE::text AS today`);
-  if (paymentAlertsCheckedOn === todayRow.today) return;
+  if (paymentAlertsCheckedOn.get(workspace) === todayRow.today) return;
   const today = new Date(`${todayRow.today}T00:00:00.000Z`);
   const bookings = await many(`SELECT b.id, b.org_id, b.customer_id, b.schedule,
       u.unit_no, p.name AS project_name,
@@ -66,7 +69,7 @@ async function buyerPaymentDeadlines() {
       if (!alreadySent) await notify(booking.org_id, booking.customer_id, 'payment', body, '/portal');
     }
   }
-  paymentAlertsCheckedOn = todayRow.today;
+  paymentAlertsCheckedOn.set(workspace, todayRow.today);
 }
 
 export async function siteVisitReminders(now = Date.now()) {
@@ -195,6 +198,38 @@ async function previousMonthAdminReports() {
   }
 }
 
+async function runWorkspaceJobs(tenant) {
+  return runWithTenant(tenant, async () => {
+    const client = await getActivePool().connect();
+    let locked = false;
+    let releaseError;
+    try {
+      const result = await client.query("SELECT pg_try_advisory_lock(hashtext('nivaas:scheduled-jobs')) AS locked");
+      locked = result.rows[0].locked;
+      if (!locked) return;
+      for (const job of [twinTakeovers, reassignStale, expireHolds, ticketSla, buyerPaymentDeadlines, siteVisitReminders, previousMonthAdminReports]) {
+        try { await job(); } catch (error) { console.error('[job]', tenant?.slug || 'standalone', job.name, error.message); }
+      }
+    } finally {
+      if (locked) {
+        try { await client.query("SELECT pg_advisory_unlock(hashtext('nivaas:scheduled-jobs'))"); }
+        catch (error) { releaseError = error; }
+      }
+      client.release(releaseError);
+    }
+  });
+}
+
+export async function runScheduledJobs() {
+  const workspaces = config.saasMode ? (await catalogWorkspaces()).filter(workspaceCanAutomate) : [null];
+  const active = new Set(workspaces.map(tenant => tenant?.id || 'standalone'));
+  for (const key of paymentAlertsCheckedOn.keys()) if (!active.has(key)) paymentAlertsCheckedOn.delete(key);
+  await forWorkspaceBatches(workspaces, async tenant => {
+    try { await runWorkspaceJobs(tenant); }
+    catch (error) { console.error('[job] Workspace scheduler failed:', tenant?.slug || 'standalone', error.message); }
+  });
+}
+
 export function startJobs() {
   let stopped = false;
   let running = false;
@@ -202,9 +237,9 @@ export function startJobs() {
     if (stopped || running) return;
     running = true;
     try {
-      for (const job of [twinTakeovers, reassignStale, expireHolds, ticketSla, buyerPaymentDeadlines, siteVisitReminders, previousMonthAdminReports]) {
-        try { await job(); } catch (e) { console.error('[job]', job.name, e.message); }
-      }
+      await runScheduledJobs();
+    } catch (error) {
+      console.error('[job] Could not load the workspace catalog:', error.message);
     } finally { running = false; }
   };
   const interval = setInterval(run, 60 * 1000);

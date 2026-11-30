@@ -180,10 +180,14 @@ const Icons = {
 };
 
 const saApi = {
-  getToken: () => localStorage.getItem(SA_TOKEN_KEY),
-  setToken: (t) => localStorage.setItem(SA_TOKEN_KEY, t),
-  logout: () => localStorage.removeItem(SA_TOKEN_KEY),
-  isLoggedIn: () => Boolean(localStorage.getItem(SA_TOKEN_KEY)),
+  getToken: () => sessionStorage.getItem(SA_TOKEN_KEY),
+  setToken: (t) => sessionStorage.setItem(SA_TOKEN_KEY, t),
+  clearToken: () => sessionStorage.removeItem(SA_TOKEN_KEY),
+  isLoggedIn: () => Boolean(sessionStorage.getItem(SA_TOKEN_KEY)),
+  async logout() {
+    await this.request('/api/superadmin/logout', { method: 'POST' });
+    this.clearToken();
+  },
 
   async request(path, opts = {}) {
     const token = this.getToken();
@@ -196,10 +200,11 @@ const saApi = {
       opts.body = JSON.stringify(opts.body);
     }
     const res = await fetch(path, { ...opts, headers });
+    if (res.ok && opts.responseType === 'blob') return res.blob();
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 401 && !path.includes('/login')) {
-        this.logout();
+        this.clearToken();
         window.location.reload();
       }
       throw new Error(data.error || 'Request failed');
@@ -213,7 +218,10 @@ const saApi = {
   getTenant: (id) => saApi.request(`/api/superadmin/tenants/${id}`),
   createTenant: (body) => saApi.request('/api/superadmin/tenants', { method: 'POST', body }),
   updateTenant: (id, body) => saApi.request(`/api/superadmin/tenants/${id}`, { method: 'PATCH', body }),
-  deleteTenant: (id) => saApi.request(`/api/superadmin/tenants/${id}`, { method: 'DELETE' }),
+  retryTenant: id => saApi.request(`/api/superadmin/tenants/${id}/retry`, { method: 'POST' }),
+  scheduleDeletion: id => saApi.request(`/api/superadmin/tenants/${id}`, { method: 'DELETE' }),
+  cancelDeletion: id => saApi.request(`/api/superadmin/tenants/${id}/deletion/cancel`, { method: 'POST' }),
+  finalizeDeletion: (id, body) => saApi.request(`/api/superadmin/tenants/${id}/deletion/finalize`, { method: 'POST', body }),
   resetPassword: (id) => saApi.request(`/api/superadmin/tenants/${id}/reset-password`, { method: 'POST' }),
   renewTenant: (id, body) => saApi.request(`/api/superadmin/tenants/${id}/renew`, { method: 'POST', body }),
   getPayments: (status) => saApi.request(`/api/superadmin/payments${status ? `?status=${status}` : ''}`),
@@ -252,6 +260,7 @@ export default function SuperAdminPortal() {
   }, []);
 
   useEffect(() => {
+    localStorage.removeItem(SA_TOKEN_KEY);
     const onHash = () => {
       setRouteState(getRouteFromHash());
     };
@@ -272,6 +281,9 @@ export default function SuperAdminPortal() {
   const [filterStatus, setFilterStatus] = useState('');
   const [filterPlan, setFilterPlan] = useState('');
   const [inspectScreenshot, setInspectScreenshot] = useState(null);
+  useEffect(() => () => {
+    if (inspectScreenshot) URL.revokeObjectURL(inspectScreenshot.url);
+  }, [inspectScreenshot]);
   const [editingPlan, setEditingPlan] = useState(null);
   const [timeStr, setTimeStr] = useState('');
 
@@ -335,7 +347,8 @@ export default function SuperAdminPortal() {
     );
     if (!matchSearch) return false;
     if (filterStatus && t.subscription_status !== filterStatus) return false;
-    if (filterPlan && t.plan_type !== filterPlan) return false;
+    const aliases = { monthly: 'starter', half_yearly: 'professional', yearly: 'business', lifetime: 'enterprise' };
+    if (filterPlan && (aliases[t.plan_type] || t.plan_type) !== filterPlan) return false;
     return true;
   });
 
@@ -434,7 +447,10 @@ export default function SuperAdminPortal() {
 
           <button
             className="nc-logout-btn"
-            onClick={() => { saApi.logout(); setAuthed(false); }}
+            onClick={async () => {
+              try { await saApi.logout(); setAuthed(false); }
+              catch (error) { window.alert(error.message); }
+            }}
           >
             {Icons.logout}
             <span>Sign Out</span>
@@ -711,11 +727,7 @@ export default function SuperAdminPortal() {
                       style={{ padding: '10px 14px', borderRadius: 8, border: '1px solid #DADCE0', fontSize: 13.5, background: '#fff' }}
                     >
                       <option value="">Plan Tier</option>
-                      <option value="trial">Trial</option>
-                      <option value="monthly">Monthly</option>
-                      <option value="6months">Half-Yearly</option>
-                      <option value="yearly">Annual</option>
-                      <option value="lifetime">Enterprise / Lifetime</option>
+                      {plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
                     </select>
 
                     <button className="nc-btn nc-btn-primary" onClick={loadAll} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -801,7 +813,7 @@ export default function SuperAdminPortal() {
                                 </td>
                                 <td>
                                   <span className="nc-pill nc-pill-green">
-                                    {t.subscription_status || 'Active'}
+                                    {t.deletion_state !== 'none' ? t.deletion_state : t.provisioning_state === 'ready' ? t.subscription_status : t.provisioning_state}
                                   </span>
                                 </td>
                                 <td style={{ textAlign: 'right' }}>
@@ -825,19 +837,6 @@ export default function SuperAdminPortal() {
                                       Details &rarr;
                                     </button>
 
-                                    <button
-                                      onClick={() => {
-                                        if (confirm(`Are you sure you want to permanently delete tenant "${t.name}" and its isolated database?`)) {
-                                          saApi.deleteTenant(t.id)
-                                            .then(() => { say(`Tenant "${t.name}" deleted successfully.`); loadAll(); })
-                                            .catch((e) => say(e.message));
-                                        }
-                                      }}
-                                      style={{ background: 'transparent', border: 0, cursor: 'pointer', padding: 4 }}
-                                      title="Delete Tenant"
-                                    >
-                                      {Icons.trash}
-                                    </button>
                                   </div>
                                 </td>
                               </tr>
@@ -854,6 +853,7 @@ export default function SuperAdminPortal() {
             {/* PAGE 3: CREATE NEW CLIENT (Screenshot 3 match) */}
             {currentPage === 'clients-new' && (
               <CreateClientPage
+                plans={plans}
                 onBack={() => setCurrentPage('clients')}
                 onSuccess={(res) => {
                   say(`Tenant ${res.tenant.name} provisioned & database created!`);
@@ -902,7 +902,12 @@ export default function SuperAdminPortal() {
                     }
                   }
                 }}
-                onZoom={(url) => setInspectScreenshot(url)}
+                onZoom={async receiptPath => {
+                  try {
+                    const file = await saApi.request(receiptPath, { responseType: 'blob' });
+                    setInspectScreenshot({ url: URL.createObjectURL(file), pdf: file.type === 'application/pdf' });
+                  } catch (error) { say(error.message); }
+                }}
               />
             )}
 
@@ -955,7 +960,9 @@ export default function SuperAdminPortal() {
       {inspectScreenshot && (
         <div className="nc-modal-scrim" onClick={() => setInspectScreenshot(null)}>
           <div style={{ maxWidth: 800, maxHeight: '90vh', background: '#fff', padding: 12, borderRadius: 16 }}>
-            <img src={inspectScreenshot} alt="Receipt" style={{ maxWidth: '100%', maxHeight: '82vh', objectFit: 'contain' }} />
+            {inspectScreenshot.pdf
+              ? <a className="nc-btn" href={inspectScreenshot.url} download="payment-receipt.pdf" onClick={event => event.stopPropagation()}>Download PDF receipt</a>
+              : <img src={inspectScreenshot.url} alt="Receipt" style={{ maxWidth: '100%', maxHeight: '82vh', objectFit: 'contain' }} />}
           </div>
         </div>
       )}
@@ -966,7 +973,7 @@ export default function SuperAdminPortal() {
 /* ==========================================================================
    SUB-PAGE: CREATE CLIENT (Screenshot 3 1:1 match)
    ========================================================================== */
-function CreateClientPage({ onBack, onSuccess }) {
+function CreateClientPage({ plans, onBack, onSuccess }) {
   const [businessName, setBusinessName] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [email, setEmail] = useState('');
@@ -975,20 +982,12 @@ function CreateClientPage({ onBack, onSuccess }) {
   const [state, setState] = useState('');
   const [subdomain, setSubdomain] = useState('');
   const [planId, setPlanId] = useState('starter');
-  const [duration, setDuration] = useState('1 Month');
+  const selectedPlan = plans.find(plan => plan.id === planId);
+  const duration = selectedPlan?.id === 'enterprise' ? 'Lifetime' : selectedPlan ? selectedPlan.duration_days + ' days' : 'Unavailable';
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdTenant, setCreatedTenant] = useState(null);
   const [copied, setCopied] = useState(false);
-
-  const handlePlanChange = (val) => {
-    setPlanId(val);
-    if (val === 'starter') setDuration('1 Month');
-    else if (val === 'professional') setDuration('6 Months');
-    else if (val === 'business') setDuration('1 Year');
-    else if (val === 'enterprise') setDuration('Lifetime');
-    else if (val === 'trial') setDuration('7 Days');
-  };
 
   const handleNameChange = (val) => {
     setBusinessName(val);
@@ -1001,16 +1000,6 @@ function CreateClientPage({ onBack, onSuccess }) {
     setError('');
     setSubmitting(true);
     try {
-      const durationDaysMap = {
-        '7 Days': 7,
-        '1 Month': 30,
-        '3 Months': 90,
-        '6 Months': 180,
-        '1 Year': 365,
-        'Lifetime': 3650,
-      };
-      const durationDays = durationDaysMap[duration] || 30;
-
       const res = await saApi.createTenant({
         name: businessName,
         slug: subdomain,
@@ -1018,7 +1007,6 @@ function CreateClientPage({ onBack, onSuccess }) {
         adminEmail: email,
         phone,
         planType: planId,
-        durationDays,
       });
 
       setCreatedTenant({
@@ -1046,10 +1034,10 @@ function CreateClientPage({ onBack, onSuccess }) {
             </div>
             <div>
               <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: 0 }}>
-                Tenant Instance Successfully Deployed!
+                {createdTenant.alreadyProvisioned ? 'Workspace already exists' : 'Workspace created'}
               </h2>
               <div style={{ fontSize: 14, color: '#5F6368', marginTop: 3 }}>
-                Physical PostgreSQL database isolated &amp; initial admin user registered
+                {createdTenant.alreadyProvisioned ? 'Use Reset Password in workspace details if the administrator needs new credentials.' : 'The tenant database and administrator account are ready.'}
               </div>
             </div>
           </div>
@@ -1063,19 +1051,19 @@ function CreateClientPage({ onBack, onSuccess }) {
               <span className="nc-detail-label">Tenant Subdomain</span>
               <span className="nc-detail-val">
                 <a
-                  href={`https://${createdTenant.subdomain}.nivaas.space`}
+                  href={createdTenant.loginUrl}
                   target="_blank"
                   rel="noreferrer"
                   style={{ color: '#1A73E8', fontWeight: 700, textDecoration: 'none' }}
                 >
-                  https://{createdTenant.subdomain}.nivaas.space &rarr;
+                  {createdTenant.loginUrl} &rarr;
                 </a>
               </span>
             </div>
             <div className="nc-detail-row">
               <span className="nc-detail-label">Isolated Database</span>
               <span className="nc-detail-val" style={{ fontFamily: 'monospace', fontWeight: 700, color: '#137333' }}>
-                nivaas_{createdTenant.subdomain}
+                {createdTenant.tenant.db_name}
               </span>
             </div>
             <div className="nc-detail-row">
@@ -1101,7 +1089,7 @@ function CreateClientPage({ onBack, onSuccess }) {
               <div>
                 <label style={{ fontSize: 12, color: '#5F6368', display: 'block', marginBottom: 4 }}>Temporary Password</label>
                 <div style={{ background: '#fff', padding: '10px 14px', borderRadius: 8, border: '1px solid #DADCE0', fontFamily: 'monospace', fontWeight: 700, fontSize: 14, color: '#D93025' }}>
-                  {createdTenant.tempPassword || 'Auto-generated'}
+                  {createdTenant.tempPassword || 'Use Reset Password'}
                 </div>
               </div>
             </div>
@@ -1109,9 +1097,10 @@ function CreateClientPage({ onBack, onSuccess }) {
               <button
                 type="button"
                 className="nc-btn"
+                disabled={!createdTenant.tempPassword}
                 style={{ background: '#fff', border: '1px solid #DADCE0', padding: '8px 14px', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}
                 onClick={() => {
-                  navigator.clipboard.writeText(`URL: https://${createdTenant.subdomain}.nivaas.space\nEmail: ${createdTenant.email}\nPassword: ${createdTenant.tempPassword}`);
+                  navigator.clipboard.writeText(`URL: ${createdTenant.loginUrl}\nEmail: ${createdTenant.email}\nPassword: ${createdTenant.tempPassword}`);
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2500);
                 }}
@@ -1148,7 +1137,6 @@ function CreateClientPage({ onBack, onSuccess }) {
                   setState('');
                   setSubdomain('');
                   setPlanId('starter');
-                  setDuration('1 Month');
                 }}
               >
                 + Create Another Client
@@ -1293,35 +1281,21 @@ function CreateClientPage({ onBack, onSuccess }) {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                 <select
                   value={planId}
-                  onChange={(e) => handlePlanChange(e.target.value)}
+                  onChange={(e) => setPlanId(e.target.value)}
                   style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #DADCE0', fontSize: 14, background: '#fff' }}
                 >
-                  <option value="starter">Starter Tier (Monthly - ₹2,999)</option>
-                  <option value="professional">Professional Tier (6 Months - ₹24,999)</option>
-                  <option value="business">Business Tier (1 Year - ₹44,999)</option>
-                  <option value="enterprise">Enterprise Tier (Lifetime - ₹99,999)</option>
-                  <option value="trial">Free Trial (7 Days)</option>
+                  {plans.map(plan => <option key={plan.id} value={plan.id}>
+                    {plan.name} ({Number(plan.price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' })} {plan.duration_text})
+                  </option>)}
                 </select>
-
-                <select
-                  value={duration}
-                  onChange={(e) => setDuration(e.target.value)}
-                  style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #DADCE0', fontSize: 14, background: '#fff' }}
-                >
-                  <option value="7 Days">7 Days Trial</option>
-                  <option value="1 Month">1 Month</option>
-                  <option value="3 Months">3 Months</option>
-                  <option value="6 Months">6 Months</option>
-                  <option value="1 Year">1 Year</option>
-                  <option value="Lifetime">Lifetime Deal</option>
-                </select>
+                <div>Duration: {duration}</div>
               </div>
             </div>
           </div>
 
           {/* Form Actions */}
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', paddingTop: 8 }}>
-            <button type="submit" className="nc-btn nc-btn-primary" disabled={submitting} style={{ padding: '11px 24px' }}>
+            <button type="submit" className="nc-btn nc-btn-primary" disabled={submitting || !selectedPlan} style={{ padding: '11px 24px' }}>
               {submitting ? 'Provisioning Physical Database...' : 'Provision & Deploy Instance'}
             </button>
             <button type="button" className="nc-btn" onClick={onBack}>
@@ -1489,13 +1463,8 @@ function PaymentsPage({ payments, pendingPayments, confirmedPayments, rejectedPa
                     </div>
                   </div>
 
-                  {p.screenshot_url && (
-                    <div
-                      onClick={() => onZoom(p.screenshot_url)}
-                      style={{ height: 140, borderRadius: 8, overflow: 'hidden', border: '1px solid #E0E3E7', cursor: 'pointer', background: '#0F172A' }}
-                    >
-                      <img src={p.screenshot_url} alt="Slip" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-                    </div>
+                  {p.receipt_url && (
+                    <button type="button" className="nc-btn" onClick={() => onZoom(p.receipt_url)}>View receipt</button>
                   )}
 
                   {p.status === 'pending' && (
@@ -1530,8 +1499,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
   // Renew Dialog
   const [renewOpen, setRenewOpen] = useState(false);
   const [renewLoading, setRenewLoading] = useState(false);
-  const [renewPlan, setRenewPlan] = useState('monthly');
-  const [renewDurationDays, setRenewDurationDays] = useState(30);
+  const [renewPlan, setRenewPlan] = useState('starter');
+  const renewal = plans.find(plan => plan.id === renewPlan);
   const [renewAmount, setRenewAmount] = useState('');
   const [renewNotes, setRenewNotes] = useState('');
 
@@ -1540,6 +1509,9 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
   const [resetLoading, setResetLoading] = useState(false);
   const [resetResult, setResetResult] = useState(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [deleteSlug, setDeleteSlug] = useState('');
+  const [backupRef, setBackupRef] = useState('');
 
   const fetchClient = useCallback(async () => {
     if (!tenantId) return;
@@ -1549,7 +1521,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
       const res = await saApi.getTenant(tenantId);
       setData(res);
       if (res?.tenant) {
-        setRenewPlan(res.tenant.plan_type || 'monthly');
+        const aliases = { monthly: 'starter', half_yearly: 'professional', yearly: 'business', lifetime: 'enterprise' };
+        setRenewPlan(aliases[res.tenant.plan_type] || res.tenant.plan_type || 'starter');
       }
     } catch (err) {
       setError(err.message || 'Failed to load tenant details');
@@ -1593,7 +1566,6 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
     try {
       await saApi.renewTenant(tenantId, {
         plan_type: renewPlan,
-        duration_days: renewDurationDays,
         amount_paid: renewAmount ? Number(renewAmount) : 0,
         notes: renewNotes,
       });
@@ -1623,6 +1595,29 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
     }
   };
 
+  const runLifecycleAction = async (action, message) => {
+    setLifecycleBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const result = await action();
+      if (result.tempPassword) {
+        setResetResult({ businessName: result.tenant.name, adminUsername: result.adminEmail,
+          tempPassword: result.tempPassword, portalUrl: result.loginUrl });
+        setResetModalOpen(true);
+      }
+      setDeleteSlug('');
+      setBackupRef('');
+      setSuccess(message);
+      await fetchClient();
+      onTenantUpdated?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
   if (loading) {
     return (
       <div style={{ textAlign: 'center', padding: '100px 20px', color: '#5F6368' }}>
@@ -1648,6 +1643,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
   const diffDays = Math.ceil((end - now) / (1000 * 60 * 60 * 24));
   const isExpired = diffDays <= 0;
   const isExpiringSoon = diffDays > 0 && diffDays <= 7;
+  const lifecycleFree = tenant.provisioning_state === 'ready' && tenant.deletion_state === 'none';
+  const canFinalize = ['scheduled', 'purging'].includes(tenant.deletion_state) && Date.parse(tenant.delete_after) <= Date.now();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -1706,6 +1703,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <button
               className="nc-btn"
+              disabled={!lifecycleFree}
               onClick={() => setRenewOpen(true)}
               style={{ background: '#1E8E3E', color: '#FFFFFF', borderColor: '#1E8E3E', fontWeight: 700 }}
             >
@@ -1726,6 +1724,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
 
             <button
               className="nc-btn"
+              disabled={!lifecycleFree}
               onClick={() => {
                 setResetResult(null);
                 setResetModalOpen(true);
@@ -1738,6 +1737,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
 
             <button
               className="nc-btn"
+              disabled={!lifecycleFree || lifecycleBusy}
               onClick={handleStatusToggle}
               style={{
                 color: tenant.subscription_status === 'suspended' ? '#1E8E3E' : '#D93025',
@@ -1764,6 +1764,35 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
           {success}
         </div>
       )}
+
+      <section className="nc-card" style={{ padding: 24 }}>
+        <h3 style={{ marginTop: 0 }}>Workspace setup and deletion</h3>
+        {tenant.deletion_state === 'deleted' ? <p>Workspace deleted. The platform retains its billing history.</p> : <>
+          {tenant.deletion_state === 'none' && !lifecycleFree && <>
+            <p>{tenant.provisioning_error || 'Workspace setup is in progress or awaiting a retry.'}</p>
+            <button type="button" className="nc-btn" disabled={lifecycleBusy}
+              onClick={() => runLifecycleAction(() => saApi.retryTenant(tenantId), 'Workspace setup completed.')}>Retry setup</button>
+          </>}
+          {tenant.deletion_state === 'none' && tenant.subscription_status === 'suspended' &&
+            <button type="button" className="nc-btn" style={{ marginInlineStart: lifecycleFree ? 0 : 8 }} disabled={lifecycleBusy}
+              onClick={() => runLifecycleAction(() => saApi.scheduleDeletion(tenantId), 'Deletion scheduled. You can cancel during the seven-day recovery period.')}>Schedule deletion</button>}
+          {lifecycleFree && tenant.subscription_status !== 'suspended' && <p>Suspend the workspace to schedule deletion.</p>}
+          {['scheduled', 'purging'].includes(tenant.deletion_state) && <>
+            <p>Eligible for deletion on {new Date(tenant.delete_after).toLocaleString()}. {tenant.managed_database ? 'Final deletion removes the workspace database.' : 'Final deletion removes access and retains the registered database.'}</p>
+            {tenant.deletion_error && <p role="alert">{tenant.deletion_error}</p>}
+            {tenant.deletion_state === 'scheduled' && <button type="button" className="nc-btn" disabled={lifecycleBusy}
+              onClick={() => runLifecycleAction(() => saApi.cancelDeletion(tenantId), 'Deletion canceled. The workspace is still suspended.')}>Cancel deletion</button>}
+            {canFinalize && <form style={{ display: 'grid', gap: 10, maxWidth: 400, marginTop: 16 }} onSubmit={event => {
+              event.preventDefault();
+              runLifecycleAction(() => saApi.finalizeDeletion(tenantId, { slug: deleteSlug, backup_ref: backupRef }), 'Workspace deletion completed.');
+            }}>
+              <label>Type {tenant.slug}<input className="nc-input" required value={deleteSlug} onChange={event => setDeleteSlug(event.target.value)} /></label>
+              <label>Verified backup reference<input className="nc-input" required maxLength={200} value={backupRef} onChange={event => setBackupRef(event.target.value)} /></label>
+              <button className="nc-btn" disabled={lifecycleBusy || deleteSlug !== tenant.slug || !backupRef.trim()}>Finalize deletion</button>
+            </form>}
+          </>}
+        </>}
+      </section>
 
       {/* 2. 4 Metric Cards Grid */}
       <div className="nc-tenant-kpis-grid">
@@ -1999,27 +2028,11 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                   onChange={(e) => setRenewPlan(e.target.value)}
                   style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #DADCE0', fontSize: 14, background: '#fff' }}
                 >
-                  <option value="starter">Starter Tier (₹2,999 /mo)</option>
-                  <option value="professional">Professional Tier (₹24,999 /6 mo)</option>
-                  <option value="business">Business Tier (₹44,999 /yr)</option>
-                  <option value="enterprise">Enterprise Tier (₹99,999 One-Time)</option>
+                  {plans.map(plan => <option key={plan.id} value={plan.id}>
+                    {plan.name} ({Number(plan.price).toLocaleString('en-IN', { style: 'currency', currency: 'INR' })} {plan.duration_text})
+                  </option>)}
                 </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#5F6368', marginBottom: 6 }}>Renewal Duration</label>
-                <select
-                  value={renewDurationDays}
-                  onChange={(e) => setRenewDurationDays(Number(e.target.value))}
-                  style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #DADCE0', fontSize: 14, background: '#fff' }}
-                >
-                  <option value={7}>7 Days (Trial Extension)</option>
-                  <option value={30}>1 Month (+30 Days)</option>
-                  <option value={90}>3 Months (+90 Days)</option>
-                  <option value={180}>6 Months (+180 Days)</option>
-                  <option value={365}>1 Year (+365 Days)</option>
-                  <option value={3650}>Lifetime (+10 Years)</option>
-                </select>
+                {renewal && <small>Duration: {renewal.id === 'enterprise' ? 'Lifetime' : renewal.duration_days + ' days'}</small>}
               </div>
 
               <div>
@@ -2048,7 +2061,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 <button type="button" className="nc-btn" onClick={() => setRenewOpen(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="nc-btn nc-btn-primary" disabled={renewLoading}>
+                <button type="submit" className="nc-btn nc-btn-primary" disabled={renewLoading || !renewal}>
                   {renewLoading ? 'Extending...' : 'Confirm Renewal'}
                 </button>
               </div>
@@ -2140,50 +2153,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
    SUB-PAGE: SUBSCRIPTION PLANS (Screenshot 5 1:1 match with Edit Rate)
    ========================================================================== */
 function PlansPage({ plans, onEditPlan }) {
-  const defaultPlans = [
-    {
-      id: 'starter',
-      name: 'Starter Tier',
-      tier_subtitle: 'Monthly Recurring Subscription',
-      price: 2999,
-      duration_text: '/month',
-      user_limit: '5 Users',
-      leads_limit: '500 Leads/mo',
-      popular: false,
-    },
-    {
-      id: 'professional',
-      name: 'Professional Tier',
-      tier_subtitle: 'Half-Yearly Growth Commitment',
-      price: 24999,
-      duration_text: '/6 months',
-      user_limit: '15 Users',
-      leads_limit: '2000 Leads/mo',
-      popular: false,
-    },
-    {
-      id: 'business',
-      name: 'Business Tier',
-      tier_subtitle: 'Annual Enterprise Subscription',
-      price: 44999,
-      duration_text: '/year',
-      user_limit: '50 Users',
-      leads_limit: '10000 Leads/mo',
-      popular: true,
-    },
-    {
-      id: 'enterprise',
-      name: 'Enterprise Tier',
-      tier_subtitle: 'Founder Lifetime Access',
-      price: 99999,
-      duration_text: 'One-Time',
-      user_limit: 'Unlimited Users',
-      leads_limit: 'Unlimited Leads/mo',
-      popular: false,
-    },
-  ];
-
-  const displayPlans = plans.length > 0 ? plans : defaultPlans;
+  const displayPlans = plans;
 
   const features12 = [
     'Manager Role Access',
@@ -2308,6 +2278,7 @@ function PlansPage({ plans, onEditPlan }) {
    ========================================================================== */
 function EditPlanModal({ plan, onClose, onSave }) {
   const [price, setPrice] = useState(plan.price || 0);
+  const [days, setDays] = useState(plan.duration_days);
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e) => {
@@ -2315,6 +2286,7 @@ function EditPlanModal({ plan, onClose, onSave }) {
     setSaving(true);
     await onSave({
       price: Number(price),
+      duration_days: Number(days),
     });
     setSaving(false);
   };
@@ -2344,6 +2316,9 @@ function EditPlanModal({ plan, onClose, onSave }) {
             <input
               type="number"
               required
+              min="0"
+              step="0.01"
+              disabled={plan.id === 'trial'}
               autoFocus
               value={price}
               onChange={(e) => setPrice(e.target.value)}
@@ -2358,12 +2333,17 @@ function EditPlanModal({ plan, onClose, onSave }) {
             </div>
           </div>
 
+          {plan.id !== 'enterprise' && <label>
+            Subscription length in days
+            <input className="nc-input" type="number" min="1" max="36500" required value={days} onChange={event => setDays(event.target.value)} />
+          </label>}
+
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 8 }}>
             <button type="button" className="nc-btn" onClick={onClose}>
               Cancel
             </button>
             <button type="submit" className="nc-btn nc-btn-primary" disabled={saving}>
-              {saving ? 'Updating...' : 'Save Plan Rate'}
+              {saving ? 'Updating...' : 'Save plan'}
             </button>
           </div>
         </form>

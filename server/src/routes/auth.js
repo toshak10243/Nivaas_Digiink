@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { one, q, tx } from '../db.js';
-import { sign, signRefresh, requireAuth, h, fail } from '../lib/auth.js';
+import { sign, signRefresh, requireAuth, sessionMatchesTenant, h, fail } from '../lib/auth.js';
 import { rateLimit } from '../lib/rate-limit.js';
 import { config } from '../config.js';
 import { email as validEmail, phone as validPhone, text } from '../lib/validate.js';
@@ -33,7 +33,7 @@ r.post('/refresh', h(async (req, res) => {
   } catch {
     throw fail(401, 'Session expired. Please log in again.');
   }
-  if (!claims || claims.type !== 'refresh' || !claims.uid || !claims.org) throw fail(401, 'Session expired. Please log in again.');
+  if (!claims || claims.type !== 'refresh' || !claims.uid || !claims.org || !sessionMatchesTenant(req, claims)) throw fail(401, 'Session expired. Please log in again.');
   const u = await one(`SELECT * FROM users WHERE id = $1 AND org_id = $2 AND active`, [claims.uid, claims.org]);
   if (!u) throw fail(401, 'Session expired. Please log in again.');
   res.json({
@@ -46,6 +46,7 @@ r.post('/refresh', h(async (req, res) => {
 
 /** First-time setup: creates the builder org and its admin. Disabled once any org exists unless ALLOW_SIGNUP=1. */
 r.post('/setup', rateLimit({ windowMs: 60 * 60_000, limit: 5, key: req => `setup:${req.ip}`, message: 'Too many setup attempts. Try again in an hour.' }), h(async (req, res) => {
+  if (req.tenant) throw fail(403, 'Tenant workspaces are created in the Super Admin portal.');
   const { company, name, email, password, phone } = req.body || {};
   const companyClean = text(company, 'Company', { optional: false, max: 160 });
   const emailClean = validEmail(email, 'Email', { optional: false });

@@ -1,96 +1,74 @@
 // Super Admin Control Plane API Router
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { createHash, randomBytes } from 'node:crypto';
 import { masterDb, tenantPoolManager } from '../lib/tenant-db.js';
-import { clearTenantCache } from '../middleware/tenant-resolver.js';
-import { provisionTenant } from '../services/tenant-provisioner.js';
+import { generateTempPassword, provisionTenant, retryTenantProvisioning, withTenantLifecycle } from '../services/tenant-provisioner.js';
+import { cancelTenantDeletion, finalizeTenantDeletion, scheduleTenantDeletion } from '../services/tenant-deletion.js';
+import { number, oneOf, record, text, uuid } from '../lib/validate.js';
 import { sendPaymentApprovedEmail } from '../services/mailer.js';
+import { rateLimit } from '../lib/rate-limit.js';
 import { config } from '../config.js';
 import { h, fail } from '../lib/auth.js';
 import { validatePaymentSettings } from '../lib/payment-settings.js';
+import { paymentView, servePaymentProof } from './private-files.js';
+import { masterTx } from '../db.js';
+import { hasSubscriptionAccess, isLifetimePlan, requireCatalogPlan } from '../lib/subscription-plans.js';
 
 const r = Router();
 
-// Middleware to protect Super Admin routes
-export function requireSuperAdmin(req, res, next) {
-  const token = req.get('authorization')?.replace(/^Bearer\s+/i, '') || req.query.token;
-  if (!token) {
-    return res.status(401).json({ error: 'Super Admin authentication required', code: 'SUPERADMIN_AUTH_REQUIRED' });
-  }
+const hashSession = token => createHash('sha256').update(token).digest('hex');
+const authRequired = res => res.status(401).json({
+  error: 'Super Admin session is invalid or expired. Please sign in again.',
+  code: 'SUPERADMIN_AUTH_REQUIRED',
+});
 
-  try {
-    const decoded = jwt.verify(token, config.jwtSecret);
-    if (decoded.role !== 'super_admin' && decoded.role !== 'superadmin') {
-      return res.status(403).json({ error: 'Forbidden. Super Admin privileges required.', code: 'FORBIDDEN' });
-    }
-    req.superAdmin = decoded;
-    next();
-  } catch (err) {
-    const isExpired = err.name === 'TokenExpiredError';
-    return res.status(401).json({
-      error: isExpired ? 'Super Admin session expired. Please log in again.' : 'Invalid Super Admin session token',
-      code: isExpired ? 'SESSION_EXPIRED' : 'INVALID_TOKEN',
-    });
-  }
-}
+export const requireSuperAdmin = h(async (req, res, next) => {
+  const token = /^Bearer (sa_[a-f0-9]{64})$/i.exec(req.get('authorization') || '')?.[1];
+  if (!token) return authRequired(res);
+  const hash = hashSession(token);
+  const admin = await masterDb.one(`SELECT a.id,a.name,a.email,a.role,a.created_at
+    FROM super_admin_sessions s JOIN super_admins a ON a.id=s.admin_id
+    WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active AND a.role IN ('superadmin','super_admin')`, [hash]);
+  if (!admin) return authRequired(res);
+  res.set('Cache-Control', 'private, no-store');
+  req.superAdmin = admin;
+  req.superAdminSession = hash;
+  next();
+});
 
-/**
- * POST /api/superadmin/login
- * Authenticates Super Admin against nivaas_master.super_admins
- */
-r.post('/login', h(async (req, res) => {
+const limitLogin = rateLimit({ windowMs: 15 * 60_000, limit: 12, key: req => `superadmin-login:${req.ip}` });
+const dummyPasswordHash = bcrypt.hashSync(randomBytes(24).toString('hex'), 10);
+
+r.post('/login', limitLogin, h(async (req, res) => {
   const { email, password } = req.body || {};
-  const cleanEmail = String(email || '').trim().toLowerCase();
-  const rawPass = String(password || '');
-
-  if (!cleanEmail || !rawPass) {
-    throw fail(400, 'Email and password are required');
+  if (typeof email !== 'string' || !email.trim() || email.length > 254 ||
+      typeof password !== 'string' || !password || password.length > 1024) {
+    throw fail(400, 'Valid email and password are required');
   }
+  const admin = await masterDb.one(`SELECT id,password_hash FROM super_admins
+    WHERE lower(email)=$1 AND active AND role IN ('superadmin','super_admin')`, [email.trim().toLowerCase()]);
+  const matches = await bcrypt.compare(password, admin?.password_hash || dummyPasswordHash);
+  if (!admin || !matches) throw fail(401, 'Invalid Super Admin email or password');
 
-  const admin = await masterDb.one(
-    `SELECT id, name, email, password_hash, role FROM super_admins WHERE lower(email) = $1`,
-    [cleanEmail]
-  );
-
-  if (!admin) {
-    throw fail(401, 'Invalid Super Admin email or password');
-  }
-
-  const match = await bcrypt.compare(rawPass, admin.password_hash);
-  if (!match) {
-    throw fail(401, 'Invalid Super Admin email or password');
-  }
-
-  const token = jwt.sign(
-    { id: admin.id, email: admin.email, name: admin.name, role: 'super_admin' },
-    config.jwtSecret,
-    { expiresIn: '7d' }
-  );
-
-  res.json({
-    ok: true,
-    token,
-    superAdmin: {
-      id: admin.id,
-      email: admin.email,
-      name: admin.name,
-      role: admin.role,
-    },
+  const token = 'sa_' + randomBytes(32).toString('hex');
+  const superAdmin = await masterTx(async db => {
+    const account = await db.one(`SELECT id,email,name,role FROM super_admins
+      WHERE id=$1 AND password_hash=$2 AND active AND role IN ('superadmin','super_admin') FOR UPDATE`, [admin.id, admin.password_hash]);
+    if (!account) throw fail(401, 'Invalid Super Admin email or password');
+    await db.q('DELETE FROM super_admin_sessions WHERE expires_at<=now()');
+    await db.q("INSERT INTO super_admin_sessions (token_hash,admin_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')", [hashSession(token), account.id]);
+    return account;
   });
+  res.set('Cache-Control', 'private, no-store').json({ ok: true, token, superAdmin });
 }));
 
-/**
- * GET /api/superadmin/me
- */
-r.get('/me', requireSuperAdmin, h(async (req, res) => {
-  const admin = await masterDb.one(
-    `SELECT id, name, email, role, created_at FROM super_admins WHERE id = $1`,
-    [req.superAdmin.id]
-  );
-  if (!admin) throw fail(404, 'Super Admin not found');
-  res.json({ superAdmin: admin });
+r.post('/logout', requireSuperAdmin, h(async (req, res) => {
+  await masterDb.q('DELETE FROM super_admin_sessions WHERE token_hash=$1', [req.superAdminSession]);
+  res.sendStatus(204);
 }));
+
+r.get('/me', requireSuperAdmin, (req, res) => res.json({ superAdmin: req.superAdmin }));
 
 /**
  * GET /api/superadmin/metrics
@@ -134,7 +112,7 @@ r.get('/tenants', requireSuperAdmin, h(async (req, res) => {
     SELECT 
       id, name, slug, custom_domain, db_name, 
       admin_email, admin_name, phone, plan_type, 
-      subscription_status, trial_ends_at, subscription_ends_at,
+      subscription_status, trial_ends_at, subscription_ends_at, provisioning_state, deletion_state, delete_after,
       created_at, updated_at
     FROM tenants
     ORDER BY created_at DESC
@@ -147,7 +125,7 @@ r.get('/tenants', requireSuperAdmin, h(async (req, res) => {
  * Provisions a brand new tenant with an isolated database
  */
 r.post('/tenants', requireSuperAdmin, h(async (req, res) => {
-  const { name, slug, adminEmail, adminName, phone, planType, durationDays } = req.body || {};
+  const { name, slug, adminEmail, adminName, phone, planType } = req.body || {};
   
   const result = await provisionTenant({
     name,
@@ -156,16 +134,9 @@ r.post('/tenants', requireSuperAdmin, h(async (req, res) => {
     adminName,
     phone,
     planType: planType || 'trial',
-    durationDays: durationDays ? Number(durationDays) : 7,
   });
 
-  res.status(201).json({
-    ok: true,
-    tenant: result.tenant,
-    tempPassword: result.tempPassword,
-    loginUrl: result.loginUrl,
-    message: `Tenant "${result.tenant.name}" created successfully with dedicated DB "${result.tenant.db_name}".`,
-  });
+  res.status(result.alreadyProvisioned ? 200 : 201).json(result);
 }));
 
 /**
@@ -190,11 +161,11 @@ r.patch('/tenants/:id', requireSuperAdmin, h(async (req, res) => {
 
   if (planType) {
     updateFields.push(`plan_type = $${pIdx++}`);
-    params.push(planType);
+    params.push((await requireCatalogPlan(masterDb, planType)).id);
   }
 
   if (extendDays && Number(extendDays) > 0) {
-    const days = Number(extendDays);
+      const days = number(extendDays, 'Extension days', { min: 1, max: 36500, integer: true, optional: false });
     updateFields.push(
       `subscription_ends_at = GREATEST(subscription_ends_at, NOW()) + ($${pIdx++} || ' days')::interval`
     );
@@ -211,54 +182,28 @@ r.patch('/tenants/:id', requireSuperAdmin, h(async (req, res) => {
   updateFields.push(`updated_at = NOW()`);
 
   const updated = await masterDb.one(
-    `UPDATE tenants SET ${updateFields.join(', ')} WHERE id = $1 RETURNING *`,
+    `UPDATE tenants SET ${updateFields.join(', ')} WHERE id=$1 AND provisioning_state='ready' AND deletion_state='none' RETURNING *`,
     params
   );
 
-  clearTenantCache(tenant.slug);
+  if (!updated) throw fail(409, 'Workspace setup or deletion must be resolved first.');
 
   res.json({ ok: true, tenant: updated });
 }));
 
-/**
- * DELETE /api/superadmin/tenants/:id
- * Deprovisions a tenant and removes its isolated physical database
- */
+r.post('/tenants/:id/retry', requireSuperAdmin, h(async (req, res) => {
+  res.json(await retryTenantProvisioning(uuid(req.params.id, 'Workspace ID')));
+}));
 r.delete('/tenants/:id', requireSuperAdmin, h(async (req, res) => {
-  const { id } = req.params;
-  const tenant = await masterDb.oneOrNone(`SELECT * FROM tenants WHERE id = $1`, [id]);
-  if (!tenant) throw fail(404, 'Tenant not found');
-
-  // 1. Delete associated payments & tenant catalog record from master database
-  await masterDb.none(`DELETE FROM subscription_payments WHERE tenant_id = $1`, [id]);
-  await masterDb.none(`DELETE FROM tenants WHERE id = $1`, [id]);
-  clearTenantCache(tenant.slug);
-
-  // 2. Close any active connection pool for this tenant
-  if (tenant.db_name) {
-    await tenantPoolManager.closePool(tenant.db_name);
-  }
-
-  // 3. Safely drop isolated database if it was an auto-provisioned tenant DB
-  if (tenant.db_name && tenant.db_name.startsWith('nivaas_') && tenant.db_name !== 'nivaas_master' && tenant.db_name !== 'nivaas') {
-    try {
-      const pg = await import('pg');
-      const rootConnStr = config.databaseUrl.replace(/\/[^/?]+(\?.*)?$/, '/postgres$1');
-      const rootClient = new pg.default.Client({ connectionString: rootConnStr });
-      await rootClient.connect();
-      await rootClient.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [tenant.db_name]
-      );
-      await rootClient.query(`DROP DATABASE IF EXISTS "${tenant.db_name}"`);
-      await rootClient.end().catch(() => {});
-      console.log(`[superadmin] Successfully dropped tenant physical database: "${tenant.db_name}"`);
-    } catch (dropErr) {
-      console.warn(`[superadmin] Could not drop database "${tenant.db_name}":`, dropErr.message);
-    }
-  }
-
-  res.json({ ok: true, message: `Tenant "${tenant.name}" and database "${tenant.db_name}" deleted successfully.` });
+  const tenant = await scheduleTenantDeletion(req.params.id, req.superAdmin.id);
+  res.status(202).json({ ok: true, tenant });
+}));
+r.post('/tenants/:id/deletion/cancel', requireSuperAdmin, h(async (req, res) => {
+  res.json({ ok: true, tenant: await cancelTenantDeletion(req.params.id) });
+}));
+r.post('/tenants/:id/deletion/finalize', requireSuperAdmin, h(async (req, res) => {
+  const tenant = await finalizeTenantDeletion(req.params.id, req.body || {});
+  res.json({ ok: true, tenant, database_removed: tenant.managed_database });
 }));
 
 /**
@@ -275,7 +220,7 @@ r.get('/tenants/:id', requireSuperAdmin, h(async (req, res) => {
     [id]
   );
 
-  res.json({ ok: true, tenant, payments });
+  res.json({ ok: true, tenant, payments: payments.map(payment => paymentView(payment, '/api/superadmin/files/payment-proof')) });
 }));
 
 /**
@@ -283,21 +228,20 @@ r.get('/tenants/:id', requireSuperAdmin, h(async (req, res) => {
  * Hard resets tenant admin credentials directly in the client's isolated physical database
  */
 r.post('/tenants/:id/reset-password', requireSuperAdmin, h(async (req, res) => {
-  const { id } = req.params;
-  const tenant = await masterDb.one(`SELECT * FROM tenants WHERE id = $1`, [id]);
-  if (!tenant) throw fail(404, 'Tenant not found');
-
-  const crypto = await import('node:crypto');
-  const tempPassword = 'Nivaas@' + crypto.randomBytes(4).toString('hex');
+  const id = uuid(req.params.id, 'Workspace ID');
+  const tempPassword = generateTempPassword();
   const hash = await bcrypt.hash(tempPassword, 10);
-
-  // Update directly inside tenant's isolated physical database
-  const { getTenantPool } = await import('../lib/tenant-db.js');
-  const tenantPool = await getTenantPool(tenant.slug);
-  await tenantPool.query(
-    `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE lower(email) = lower($2)`,
-    [hash, tenant.admin_email]
-  );
+  const tenant = await withTenantLifecycle(async one => {
+    const target = await one('SELECT * FROM tenants WHERE id=$1', [id]);
+    if (!target) throw fail(404, 'Tenant not found');
+    if (target.provisioning_state !== 'ready' || target.deletion_state !== 'none') throw fail(409, 'Workspace setup or deletion must be resolved first.');
+    const db = tenantPoolManager.getPool(target.db_name);
+    const changed = await db.query(`UPDATE users SET password_hash=$1, must_change_password=true
+      WHERE id=(SELECT id FROM users WHERE lower(email)=lower($2) AND role='admin' AND active
+        ORDER BY created_at LIMIT 1) RETURNING id`, [hash, target.admin_email]);
+    if (changed.rowCount !== 1) throw fail(404, 'Workspace administrator not found.');
+    return target;
+  });
 
   res.json({
     success: true,
@@ -305,7 +249,7 @@ r.post('/tenants/:id/reset-password', requireSuperAdmin, h(async (req, res) => {
       businessName: tenant.name,
       adminUsername: tenant.admin_email,
       tempPassword,
-      portalUrl: `https://${tenant.slug}.nivaas.space`,
+      portalUrl: `https://${tenant.slug}.${config.baseDomain}`,
       generatedAt: new Date().toISOString(),
     }
   });
@@ -315,36 +259,36 @@ r.post('/tenants/:id/reset-password', requireSuperAdmin, h(async (req, res) => {
  * POST /api/superadmin/tenants/:id/renew
  * Extends client subscription duration with plan selection and records audit log
  */
-r.post('/tenants/:id/renew', requireSuperAdmin, h(async (req, res) => {
-  const { id } = req.params;
-  const { plan_type, duration_days, duration_months, amount_paid, notes } = req.body || {};
-  const tenant = await masterDb.one(`SELECT * FROM tenants WHERE id = $1`, [id]);
-  if (!tenant) throw fail(404, 'Tenant not found');
-
-  const days = duration_days ? Number(duration_days) : (Number(duration_months) || 1) * 30;
-
-  const updated = await masterDb.one(
-    `UPDATE tenants 
-     SET subscription_ends_at = GREATEST(subscription_ends_at, NOW()) + ($1 || ' days')::interval,
-         subscription_status = 'active',
-         plan_type = COALESCE($2, plan_type),
-         updated_at = NOW()
-     WHERE id = $3
-     RETURNING *`,
-    [days, plan_type || tenant.plan_type, id]
-  );
-
-  // Record audit payment proof if amount provided
-  if (amount_paid && Number(amount_paid) > 0) {
-    await masterDb.query(
-      `INSERT INTO subscription_payments (tenant_id, plan_type, amount, duration_days, payment_mode, screenshot_url, status, review_notes, reviewed_by, reviewed_at)
-       VALUES ($1, $2, $3, $4, 'manual_admin', 'https://nivaas.space/assets/admin-approved.png', 'approved', $5, $6, NOW())`,
-      [id, plan_type || tenant.plan_type || 'monthly', Number(amount_paid), days, notes || 'Manual license renewal by Super Admin', req.superAdmin.id]
-    );
+function assertRenewable(tenant, planId) {
+  if (tenant.provisioning_state !== 'ready' || tenant.deletion_state !== 'none' || tenant.subscription_status === 'suspended') {
+    throw fail(409, 'Workspace setup, suspension, or deletion must be resolved before renewal.');
   }
+  if (isLifetimePlan(tenant.plan_type) && hasSubscriptionAccess(tenant) && !isLifetimePlan(planId)) {
+    throw fail(409, 'Lifetime access cannot be replaced by a recurring plan.');
+  }
+}
 
-  clearTenantCache(tenant.slug);
+async function extendSubscription(db, tenant, planType, days) {
+  return db.one(`UPDATE tenants SET subscription_ends_at=GREATEST(subscription_ends_at,now()) + make_interval(days=>$2),
+    subscription_status='active',plan_type=$3,updated_at=now() WHERE id=$1 RETURNING *`,
+  [tenant.id, days, planType]);
+}
 
+r.post('/tenants/:id/renew', requireSuperAdmin, h(async (req, res) => {
+  const id = uuid(req.params.id, 'Workspace ID');
+  const amount = number(req.body?.amount_paid, 'Amount received', { min: 0, max: 99_999_999.99 }) ?? 0;
+  const notes = text(req.body?.notes, 'Review notes', { max: 1000 }) || 'Manual renewal by Super Admin';
+  const updated = await masterTx(async db => {
+    const tenant = await db.one('SELECT * FROM tenants WHERE id=$1 FOR UPDATE', [id]);
+    if (!tenant) throw fail(404, 'Workspace not found.');
+    const plan = await requireCatalogPlan(db, req.body?.plan_type || tenant.plan_type);
+    assertRenewable(tenant, plan.id);
+    const next = await extendSubscription(db, tenant, plan.id, plan.duration_days);
+    await db.q(`INSERT INTO subscription_payments (tenant_id,plan_type,amount,duration_days,payment_mode,screenshot_url,status,review_notes,reviewed_by,reviewed_at)
+      VALUES ($1,$2,$3,$4,'manual_admin','','approved',$5,$6,now())`,
+    [id, plan.id, amount, plan.duration_days, notes, req.superAdmin.id]);
+    return next;
+  });
   res.json({ ok: true, tenant: updated });
 }));
 
@@ -352,13 +296,14 @@ r.post('/tenants/:id/renew', requireSuperAdmin, h(async (req, res) => {
  * GET /api/superadmin/payments
  * Lists all subscription payment proofs submitted by tenants
  */
+r.get('/files/payment-proof/:id', requireSuperAdmin, h((req, res) => servePaymentProof(req, res)));
 r.get('/payments', requireSuperAdmin, h(async (req, res) => {
-  const { status } = req.query;
+  const status = oneOf(req.query.status, 'Payment status', ['pending', 'approved', 'rejected']);
   let query = `
     SELECT 
       p.id, p.tenant_id, p.plan_type, p.amount, 
-      p.utr_number, p.screenshot_url, p.status, 
-      p.review_notes, p.created_at, p.reviewed_at,
+      p.utr_number, p.screenshot_url, p.status, p.duration_days,
+      COALESCE(p.review_notes, p.rejection_reason) AS review_notes, p.created_at, p.reviewed_at,
       t.name AS tenant_name, t.slug AS tenant_slug, t.admin_email, t.admin_name,
       sa.name AS reviewer_name
     FROM subscription_payments p
@@ -375,94 +320,55 @@ r.get('/payments', requireSuperAdmin, h(async (req, res) => {
   query += ` ORDER BY p.created_at DESC`;
 
   const payments = await masterDb.many(query, params);
-  res.json({ payments });
+  res.json({ payments: payments.map(payment => paymentView(payment, '/api/superadmin/files/payment-proof')) });
 }));
 
 /**
  * POST /api/superadmin/payments/:id/approve
  * Approves a payment proof, extends tenant subscription, and sends email notification
  */
-r.post('/payments/:id/approve', requireSuperAdmin, h(async (req, res) => {
-  const { id } = req.params;
-  const payment = await masterDb.one(
-    `SELECT p.*, t.name AS tenant_name, t.slug AS tenant_slug, t.admin_email, t.admin_name, t.subscription_ends_at
-     FROM subscription_payments p
-     JOIN tenants t ON t.id = p.tenant_id
-     WHERE p.id = $1`,
-    [id]
-  );
-
-  if (!payment) throw fail(404, 'Payment submission not found');
-  if (payment.status === 'approved') throw fail(400, 'Payment has already been approved');
-
-  // Determine duration in days from plan_type
-  let extensionDays = 30; // default monthly
-  if (payment.plan_type === '6months') extensionDays = 180;
-  else if (payment.plan_type === 'yearly') extensionDays = 365;
-  else if (payment.plan_type === 'lifetime') extensionDays = 3650; // 10 years
-
-  // Update payment status
-  await masterDb.q(
-    `UPDATE subscription_payments
-     SET status = 'approved', reviewed_at = NOW(), reviewed_by = $1
-     WHERE id = $2`,
-    [req.superAdmin.id, id]
-  );
-
-  // Extend tenant subscription & activate
-  const updatedTenant = await masterDb.one(
-    `UPDATE tenants
-     SET 
-       subscription_ends_at = GREATEST(subscription_ends_at, NOW()) + ($1 || ' days')::interval,
-       subscription_status = 'active',
-       plan_type = $2,
-       updated_at = NOW()
-     WHERE id = $3
-     RETURNING *`,
-    [extensionDays, payment.plan_type, payment.tenant_id]
-  );
-
-  clearTenantCache(payment.tenant_slug);
-
-  // Fire email confirmation to client
-  try {
-    await sendPaymentApprovedEmail({
-      email: payment.admin_email,
-      name: payment.tenant_name || payment.admin_name,
-      planType: payment.plan_type,
-      newExpiryDate: updatedTenant.subscription_ends_at,
-      subdomain: payment.tenant_slug,
-    });
-  } catch (mailErr) {
-    console.error('[superadmin] Mail sending failed on approval:', mailErr.message);
-  }
-
-  res.json({
-    ok: true,
-    message: `Payment approved! Tenant "${payment.tenant_name}" subscription extended until ${new Date(updatedTenant.subscription_ends_at).toLocaleDateString('en-IN')}.`,
-    tenant: updatedTenant,
+async function reviewPayment(id, adminId, decision, notes) {
+  return masterTx(async db => {
+    const index = await db.one('SELECT tenant_id FROM subscription_payments WHERE id=$1', [id]);
+    if (!index) throw fail(404, 'Payment submission not found.');
+    // Checkout and review take the workspace lock first.
+    const tenant = await db.one('SELECT * FROM tenants WHERE id=$1 FOR UPDATE', [index.tenant_id]);
+    const payment = await db.one('SELECT * FROM subscription_payments WHERE id=$1 FOR UPDATE', [id]);
+    if (!tenant || !payment) throw fail(404, 'Payment submission not found.');
+    if (payment.status === decision) return { tenant, payment, alreadyReviewed: true };
+    if (payment.status !== 'pending') throw fail(409, 'This receipt has already been reviewed.');
+    let updated = tenant;
+    if (decision === 'approved') {
+      assertRenewable(tenant, payment.plan_type);
+      if (!Number.isInteger(payment.duration_days) || payment.duration_days < 1) throw fail(409, 'The recorded payment duration needs correction.');
+      updated = await extendSubscription(db, tenant, payment.plan_type, payment.duration_days);
+    }
+    const reviewed = await db.one(`UPDATE subscription_payments SET status=$2,review_notes=$3,
+      rejection_reason=CASE WHEN $2='rejected' THEN $3 ELSE NULL END, reviewed_by=$4,reviewed_at=now(),updated_at=now()
+      WHERE id=$1 RETURNING *`, [id, decision, notes, adminId]);
+    return { tenant: updated, payment: reviewed, alreadyReviewed: false };
   });
+}
+
+r.post('/payments/:id/approve', requireSuperAdmin, h(async (req, res) => {
+  const result = await reviewPayment(uuid(req.params.id, 'Payment ID'), req.superAdmin.id, 'approved', null);
+  const tenant = result.tenant;
+  if (!result.alreadyReviewed && config.smtp.host && config.smtp.user) {
+    try {
+      await sendPaymentApprovedEmail({ email: tenant.admin_email, name: tenant.admin_name || tenant.name,
+        planType: tenant.plan_type, newExpiryDate: tenant.subscription_ends_at, subdomain: tenant.slug });
+    } catch (error) {
+      console.error('[superadmin] Approval email failed:', error.message);
+    }
+  }
+  res.json({ ok: true, tenant, alreadyReviewed: result.alreadyReviewed,
+    message: result.alreadyReviewed ? 'Payment was already approved.' : 'Payment approved and subscription extended.' });
 }));
 
-/**
- * POST /api/superadmin/payments/:id/reject
- * Marks payment as rejected with optional notes
- */
 r.post('/payments/:id/reject', requireSuperAdmin, h(async (req, res) => {
-  const { id } = req.params;
-  const { notes } = req.body || {};
-
-  const payment = await masterDb.one(`SELECT id, status FROM subscription_payments WHERE id = $1`, [id]);
-  if (!payment) throw fail(404, 'Payment submission not found');
-
-  await masterDb.q(
-    `UPDATE subscription_payments
-     SET status = 'rejected', review_notes = $1, reviewed_at = NOW(), reviewed_by = $2
-     WHERE id = $3`,
-    [notes || 'Invalid payment receipt or UTR number', req.superAdmin.id, id]
-  );
-
-  res.json({ ok: true, message: 'Payment marked as rejected' });
+  const notes = text(req.body?.notes, 'Rejection reason', { max: 1000 }) || 'Invalid payment receipt or transaction reference.';
+  const result = await reviewPayment(uuid(req.params.id, 'Payment ID'), req.superAdmin.id, 'rejected', notes);
+  res.json({ ok: true, alreadyReviewed: result.alreadyReviewed, message: 'Payment marked as rejected.' });
 }));
 
 /**
@@ -480,7 +386,14 @@ r.get('/plans', requireSuperAdmin, h(async (req, res) => {
  */
 r.put('/plans/:id', requireSuperAdmin, h(async (req, res) => {
   const { id } = req.params;
-  const { name, tier_subtitle, price, duration_text, user_limit, leads_limit, features } = req.body || {};
+  const body = record(req.body, 'Plan settings');
+  const price = number(body.price, 'Price', { min: 0, max: 99_999_999.99 });
+  if (price !== undefined && Math.round(price * 100) / 100 !== price) throw fail(400, 'Price can have at most two decimal places.');
+  if (id === 'trial' && price > 0) throw fail(400, 'The trial plan must remain free.');
+  const days = number(body.duration_days, 'Duration', { min: 1, max: 36500, integer: true });
+  if (body.features !== undefined && Object.values(record(body.features, 'Features')).some(value => typeof value !== 'boolean')) {
+    throw fail(400, 'Plan features must be true or false.');
+  }
 
   const existing = await masterDb.one(`SELECT id FROM subscription_plans WHERE id = $1`, [id]);
   if (!existing) throw fail(404, 'Plan not found');
@@ -492,13 +405,16 @@ r.put('/plans/:id', requireSuperAdmin, h(async (req, res) => {
        tier_subtitle = COALESCE($2, tier_subtitle),
        price = COALESCE($3, price),
        duration_text = COALESCE($4, duration_text),
-       user_limit = COALESCE($5, user_limit),
-       leads_limit = COALESCE($6, leads_limit),
-       features = COALESCE($7, features),
+       duration_days = COALESCE($5, duration_days),
+       user_limit = COALESCE($6, user_limit),
+       leads_limit = COALESCE($7, leads_limit),
+       features = COALESCE($8, features),
        updated_at = NOW()
-     WHERE id = $8
+     WHERE id = $9
      RETURNING *`,
-    [name, tier_subtitle, price ? Number(price) : null, duration_text, user_limit, leads_limit, features ? JSON.stringify(features) : null, id]
+    [text(body.name, 'Plan name'), text(body.tier_subtitle, 'Subtitle'), price, text(body.duration_text, 'Duration label'),
+      days, text(body.user_limit, 'User allowance'), text(body.leads_limit, 'Lead allowance'),
+      body.features === undefined ? null : JSON.stringify(body.features), id]
   );
 
   res.json({ ok: true, plan: updated });
