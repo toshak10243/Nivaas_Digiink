@@ -1,12 +1,15 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
-import { one } from '../db.js';
+import { one, tenantStorage } from '../db.js';
+
+const tenantId = () => tenantStorage.getStore()?.tenant?.id || null;
+export const sessionMatchesTenant = (req, claims) => (claims.tenant ?? null) === (req.tenant?.id ?? null);
 
 export const sign = (u, expiresIn = config.jwtExpiresIn || '30d') =>
-  jwt.sign({ uid: u.id, org: u.org_id, role: u.role, name: u.name }, config.jwtSecret, { expiresIn });
+  jwt.sign({ uid: u.id, org: u.org_id, role: u.role, name: u.name, tenant: tenantId() }, config.jwtSecret, { expiresIn });
 
 export const signRefresh = (u, expiresIn = config.jwtRefreshExpiresIn || '30d') =>
-  jwt.sign({ uid: u.id, org: u.org_id, role: u.role, type: 'refresh' }, config.jwtSecret, { expiresIn });
+  jwt.sign({ uid: u.id, org: u.org_id, role: u.role, type: 'refresh', tenant: tenantId() }, config.jwtSecret, { expiresIn });
 
 export function requireAuth(req, res, next) {
   const raw = req.get('authorization')?.replace(/^Bearer /, '') || req.query.token;
@@ -20,7 +23,7 @@ export function requireAuth(req, res, next) {
       code: isExpired ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED'
     });
   }
-  if (!claims?.uid || !claims?.org || claims.type === 'refresh') {
+  if (!claims?.uid || !claims?.org || claims.type === 'refresh' || !sessionMatchesTenant(req, claims)) {
     return res.status(401).json({ error: 'Please log in again', code: 'AUTH_REQUIRED' });
   }
   one(`SELECT id, org_id, role, name FROM users WHERE id = $1 AND org_id = $2 AND active`, [claims.uid, claims.org])

@@ -122,9 +122,9 @@ export default function App() {
 
   const go = useCallback(path => { location.hash = '#/' + path.replace(/^\//, ''); }, []);
 
-  const isSuperAdmin = window.location.hostname.startsWith('admin.') || 
-    window.location.pathname.startsWith('/superadmin') || 
-    route[0] === 'superadmin';
+  const localHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+  const isSuperAdmin = window.location.hostname.startsWith('admin.') ||
+    (localHost && (window.location.pathname.startsWith('/superadmin') || route[0] === 'superadmin'));
 
   if (isSuperAdmin) {
     return <SuperAdminPortal />;
@@ -152,7 +152,9 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
   const [profileOpen, setProfileOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   useEffect(() => { const t = setInterval(reloadN, 30000); return () => clearInterval(t); }, [reloadN]);
-  useEffect(() => { if (route[0] === 'renew' || (billing?.is_expired && me?.user?.role === 'admin')) setShowRenew(true); }, [route, billing, me]);
+  useEffect(() => {
+    if (billing?.can_manage_billing && (route[0] === 'renew' || billing.is_expired || billing.pending_payment)) setShowRenew(true);
+  }, [route, billing, me]);
   if (!me) return <div className="boot"><Logo size={44} /></div>;
   const role = me.user.role;
   const nav = NAV[role];
@@ -201,6 +203,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
                 cursor: 'pointer',
                 marginRight: 6
               }}
+              disabled={!billing.can_manage_billing}
               onClick={() => setShowRenew(true)}
               title="Click to view subscription & renewal plans"
             >
@@ -218,7 +221,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
           </div>
           {adminWorkspace ? <div className="profile-menu-wrap">
             <button className="dashboard-profile-button" aria-label="Open profile menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(value => !value)}><Avatar name={me.user.name} size="sm" src={api.media(me.user.profile?.avatar_url)} /><Icon name="chevronDown" /></button>
-            {profileOpen && <div className="dashboard-profile-menu"><b>{me.user.name}</b><small>{ROLE_LABEL[role]}</small>{api.mode === 'demo' && <label className="profile-role-switch">View as <select value={role} onChange={event => onSwitchRole(event.target.value)}><option value="admin">Builder admin</option><option value="sales">Sales agent</option><option value="broker">Broker</option><option value="maintenance">Maintenance</option><option value="customer">Home owner</option></select></label>}<button onClick={() => { setProfileOpen(false); setShowProfile(true); }}><Icon name="user" />My profile</button><button onClick={() => { setProfileOpen(false); setShowRenew(true); }}><Icon name="receipt" />Subscription &amp; Plans</button><button onClick={() => { setProfileOpen(false); setShowEmi(true); }}><Icon name="calc" />Home loan calculator</button><button className="profile-logout" onClick={onLogout}><Icon name="logout" />Log out</button></div>}
+            {profileOpen && <div className="dashboard-profile-menu"><b>{me.user.name}</b><small>{ROLE_LABEL[role]}</small>{api.mode === 'demo' && <label className="profile-role-switch">View as <select value={role} onChange={event => onSwitchRole(event.target.value)}><option value="admin">Builder admin</option><option value="sales">Sales agent</option><option value="broker">Broker</option><option value="maintenance">Maintenance</option><option value="customer">Home owner</option></select></label>}<button onClick={() => { setProfileOpen(false); setShowProfile(true); }}><Icon name="user" />My profile</button>{billing?.can_manage_billing && <button onClick={() => { setProfileOpen(false); setShowRenew(true); }}><Icon name="receipt" />Subscription &amp; Plans</button>}<button onClick={() => { setProfileOpen(false); setShowEmi(true); }}><Icon name="calc" />Home loan calculator</button><button className="profile-logout" onClick={onLogout}><Icon name="logout" />Log out</button></div>}
           </div> : <button className="iconbtn" aria-label="Log out" onClick={onLogout}><Icon name="logout" /></button>}
         </header>
         <div className="content" key={page + route.join('/')}>
@@ -239,7 +242,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
       </main>
       {showEmi && <EmiCalculatorModal onClose={() => setShowEmi(false)} say={say} />}
       {showProfile && <ProfileModal me={me} onClose={() => setShowProfile(false)} onSaved={() => { setShowProfile(false); reloadMe(); }} onAvatarSaved={reloadMe} say={say} />}
-      <RenewSubscriptionModal isOpen={showRenew} onClose={() => setShowRenew(false)} billing={billing} onRenewed={reloadBilling} say={say} />
+      <RenewSubscriptionModal isOpen={showRenew && Boolean(billing?.can_manage_billing)} onClose={() => setShowRenew(false)} billing={billing} onRenewed={reloadBilling} say={say} />
       {me?.user?.must_change_password && <ForceChangePasswordModal me={me} reloadMe={reloadMe} say={say} />}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>

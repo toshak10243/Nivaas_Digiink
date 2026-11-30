@@ -79,7 +79,7 @@ async function refreshAccessToken() {
   return refreshPromise;
 }
 
-async function req(method, path, body) {
+async function req(method, path, body, responseType) {
   let res = await send(method, path, body);
   if (res.status === 401 && path.startsWith('/api') && refreshToken) {
     const renewedToken = await refreshAccessToken();
@@ -93,6 +93,7 @@ async function req(method, path, body) {
     window.dispatchEvent(new CustomEvent('nivaas:session-expired', { detail: { message: 'Session expired. Please log in again.' } }));
   }
   if (res.status === 204) return null;
+  if (res.ok && responseType === 'blob') return res.blob();
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
@@ -113,6 +114,7 @@ export const realApi = {
   },
   logout: () => save(null),
   get: p => req('GET', p),
+  getBlob: p => req('GET', p, undefined, 'blob'),
   post: (p, b) => req('POST', p, b),
   put: (p, b) => req('PUT', p, b),
   patch: (p, b) => req('PATCH', p, b),

@@ -85,8 +85,6 @@ before(async () => {
 
   const { ensureDatabaseSchema } = await import('../db/setup-db.js');
   await ensureDatabaseSchema(scopedUrl);
-  const { runMigrations } = await import('../db/migrations.js');
-  await runMigrations();
   fixturePool = new pg.Pool({ connectionString: scopedUrl, max: 4 });
 
   const org = (await fixturePool.query(`INSERT INTO orgs (name) VALUES ('Integration Fixtures') RETURNING id`)).rows[0];
@@ -145,6 +143,7 @@ before(async () => {
     cwd: path.resolve(here, '..'),
     env: {
       ...process.env, PORT: String(port), DATABASE_URL: scopedUrl, UPLOAD_DIR: uploadDir, NODE_ENV: 'test',
+      SAAS_MODE: 'false', SAAS_DEFAULT_TENANT: '',
       PUBLIC_URL: 'https://crm.integration.test', GEMINI_API_KEY: 'mock-key',
       SMTP_HOST: 'smtp.integration.test', SMTP_USER: 'mock-smtp-user', SMTP_PASS: 'mock-smtp-password',
     },
@@ -174,6 +173,7 @@ after(async () => {
     }
   }
   await fixturePool?.end();
+  if (fixturePool) await (await import('../src/db.js')).pool.end();
   if (schema && controlPool) await controlPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
   await controlPool?.end();
   if (uploadDir) await rm(uploadDir, { recursive: true, force: true });

@@ -43,12 +43,20 @@ const publicUrl = env.PUBLIC_URL || '';
 const baseDomain = env.BASE_DOMAIN || '';
 
 add(dbPassword.length >= 32, 'Set DB_PASSWORD to a unique value of at least 32 characters.');
+add(/^[A-Za-z0-9._~-]+$/.test(dbPassword), 'Use URL-safe characters for DB_PASSWORD, such as a randomly generated hex value.');
 add(jwtSecret.length >= 32 && !['change-me-to-a-long-random-string', 'dev-secret-change-me'].includes(jwtSecret), 'Set JWT_SECRET to a unique random value of at least 32 characters.');
 
 let parsedPublicUrl;
 try { parsedPublicUrl = new URL(publicUrl); } catch {}
 add(parsedPublicUrl?.protocol === 'https:' && Boolean(parsedPublicUrl.hostname), 'PUBLIC_URL must be a valid HTTPS URL.');
 add(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(baseDomain), 'BASE_DOMAIN must be a valid public hostname.');
+const saasMode = (env.SAAS_MODE || 'false').toLowerCase();
+add(['true', 'false'].includes(saasMode), 'SAAS_MODE must be true or false.');
+if (saasMode === 'true') {
+  add(parsedPublicUrl?.hostname === baseDomain.toLowerCase() && parsedPublicUrl.pathname === '/' &&
+    !parsedPublicUrl.port && !parsedPublicUrl.search && !parsedPublicUrl.hash && !parsedPublicUrl.username && !parsedPublicUrl.password,
+  'For SaaS deployment, set PUBLIC_URL to the HTTPS origin of BASE_DOMAIN.');
+}
 
 const webhookEnabled = (env.WHATSAPP_WEBHOOK_ENABLED || 'false').toLowerCase();
 add(['true', 'false'].includes(webhookEnabled), 'WHATSAPP_WEBHOOK_ENABLED must be true or false.');

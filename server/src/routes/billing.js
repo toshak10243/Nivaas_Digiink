@@ -1,191 +1,125 @@
-// Tenant Billing & Renewal Subscription Routes
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
-import { masterDb } from '../lib/tenant-db.js';
+import { masterDb, masterTx } from '../db.js';
 import { config } from '../config.js';
-import { clearTenantCache } from '../middleware/tenant-resolver.js';
-import { isPaymentSettingsReady, paymentMethodsFromSettings } from '../lib/payment-settings.js';
+import { allow, fail, h } from '../lib/auth.js';
+import { paymentMethodsFromSettings } from '../lib/payment-settings.js';
+import { checkoutPlan, hasSubscriptionAccess, isLifetimePlan, requireCatalogPlan } from '../lib/subscription-plans.js';
+import { number, oneOf, text } from '../lib/validate.js';
+import { matchesFileType } from './projects.js';
+import { paymentView, servePaymentProof } from './private-files.js';
 
 const r = Router();
-
-export const PLANS = [
-  {
-    id: 'trial',
-    name: '7-Day Free Trial',
-    price: 0,
-    durationDays: 7,
-    features: ['1 Residential Project', 'Up to 3 Team Members', 'AI Objection & Sales Copilot', 'WhatsApp Lead Routing', 'Basic Analytics'],
-  },
-  {
-    id: 'monthly',
-    name: 'Starter Monthly',
-    price: 4999,
-    durationDays: 30,
-    popular: false,
-    discountNote: 'Billed monthly',
-    features: ['2 Residential Projects', 'Up to 5 Sales Agents', 'AI Sales Copilot & Twin', 'Complete Inventory Manager', 'WhatsApp Automation', 'Standard Email Support'],
-  },
-  {
-    id: 'half_yearly',
-    name: 'Growth (6 Months)',
-    price: 24999,
-    durationDays: 180,
-    popular: true,
-    discountNote: 'Save 17% (₹4,166/month)',
-    features: ['5 Projects & Towers', 'Up to 15 Sales Agents', 'AI Route & Staff Optimizer', 'Site Visit Evidence Passport', 'AI Registry Day Manager', 'Priority Support'],
-  },
-  {
-    id: 'yearly',
-    name: 'Annual Builder Pro (1 Year)',
-    price: 44999,
-    durationDays: 365,
-    popular: false,
-    discountNote: 'Save 25% (₹3,750/month)',
-    features: ['Unlimited Projects & Towers', 'Up to 30 Sales Staff & Brokers', 'Digital Buyer Handover Room', 'Custom Project Brochure URLs', 'Dedicated Account Manager'],
-  },
-  {
-    id: 'lifetime',
-    name: 'Lifetime Founder Deal',
-    price: 99999,
-    durationDays: 36500,
-    popular: false,
-    discountNote: 'One-Time Payment · Zero Renewal Fees Forever',
-    features: ['Unlimited Everything Forever', 'Unlimited Projects, Units & Agents', 'All Future AI Upgrades Included', 'Direct Engineering Priority Support', 'VIP Founder Badge'],
-  },
-];
-
-// Payment screenshot storage
-const proofUploadDir = path.join(config.uploadDir, 'payment-proofs');
-fs.mkdirSync(proofUploadDir, { recursive: true });
-
-const proofStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, proofUploadDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.jpg';
-    cb(null, `proof-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
-  },
-});
-
+const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
 const uploadProof = multer({
-  storage: proofStorage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB limit
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 6, fieldSize: 1024 },
   fileFilter: (_req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(file.mimetype);
-    cb(allowed ? null : new Error('Please upload an image (JPG, PNG, WebP) or PDF screenshot'), allowed);
+    if (!Object.hasOwn(extensions, file.mimetype)) return cb(fail(400, 'Upload a JPG, PNG, WebP, or PDF receipt.'));
+    cb(null, true);
   },
 });
 
-// GET /api/billing/plans
-r.get('/plans', (_req, res) => {
-  res.json({ plans: PLANS });
-});
+function workspace(req) {
+  if (!req.tenant?.id) throw fail(404, 'Billing is available for registered tenant workspaces.');
+  return req.tenant.id;
+}
 
-// GET /api/billing/status
-r.get('/status', async (req, res) => {
-  const tenant = req.tenant;
-  if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+r.get('/plans', allow('admin'), h(async (req, res) => {
+  workspace(req);
+  const plans = await masterDb.many(`SELECT * FROM subscription_plans WHERE id<>'trial' AND price>0 ORDER BY price,id`);
+  res.json({ plans: plans.map(checkoutPlan) });
+}));
 
-  // Refresh latest tenant record from master DB
-  const latest = await masterDb.one(`SELECT * FROM tenants WHERE id = $1`, [tenant.id]);
-  const t = latest || tenant;
-
-  const now = new Date();
-  const endsAt = t.subscription_ends_at ? new Date(t.subscription_ends_at) : null;
-  const isExpired = endsAt ? now > endsAt : false;
-  const daysLeft = endsAt ? Math.max(0, Math.ceil((endsAt - now) / (1000 * 60 * 60 * 24))) : 0;
-
-  // Check for any pending review payment
-  const pendingPayment = await masterDb.one(
-    `SELECT * FROM subscription_payments WHERE tenant_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT 1`,
-    [t.id]
-  );
-  const platformSettings = await masterDb.one(`SELECT value FROM platform_settings WHERE key = 'bank_upi'`);
-  const paymentMethods = paymentMethodsFromSettings(platformSettings?.value);
-
+r.get('/status', h(async (req, res) => {
+  const tenant = await masterDb.one('SELECT * FROM tenants WHERE id=$1', [workspace(req)]);
+  if (!tenant) throw fail(404, 'Workspace not found.');
+  const lifetime = isLifetimePlan(tenant.plan_type);
+  const billingAdmin = req.user.role === 'admin';
+  const now = Date.now();
+  let pendingPayment = null;
+  let methods = null;
+  if (billingAdmin) {
+    const [pending, settings] = await Promise.all([
+      masterDb.one(`SELECT * FROM subscription_payments WHERE tenant_id=$1 AND status='pending' ORDER BY created_at DESC LIMIT 1`, [tenant.id]),
+      masterDb.one("SELECT value FROM platform_settings WHERE key='bank_upi'"),
+    ]);
+    pendingPayment = pending ? paymentView(pending) : null;
+    methods = paymentMethodsFromSettings(settings?.value);
+  }
   res.json({
-    tenant_name: t.name,
-    subdomain: t.slug,
-    plan_type: t.plan_type,
-    subscription_status: t.subscription_status,
-    trial_ends_at: t.trial_ends_at,
-    subscription_ends_at: t.subscription_ends_at,
-    is_expired: isExpired,
-    days_left: daysLeft,
-    pending_payment: pendingPayment || null,
-    payment_methods: paymentMethods,
-    payment_configuration_required: !paymentMethods,
+    tenant_name: tenant.name, subdomain: tenant.slug, plan_type: tenant.plan_type,
+    subscription_status: tenant.subscription_status, trial_ends_at: tenant.trial_ends_at,
+    subscription_ends_at: tenant.subscription_ends_at, is_expired: !hasSubscriptionAccess(tenant, now),
+    days_left: lifetime ? null : Math.max(0, Math.ceil((Date.parse(tenant.subscription_ends_at) - now) / 86_400_000)),
+    is_lifetime: lifetime, can_manage_billing: billingAdmin,
+    pending_payment: pendingPayment, payment_methods: methods, payment_configuration_required: billingAdmin && !methods,
   });
-});
+}));
 
-const requireVerifiedPaymentDetails = (req, res, next) => {
-  masterDb.one(`SELECT value FROM platform_settings WHERE key = 'bank_upi'`)
-    .then(row => {
-      if (!isPaymentSettingsReady(row?.value)) {
-        return res.status(503).json({ error: 'Subscription payment details are not configured and verified yet.' });
+r.post('/submit-proof', allow('admin'), uploadProof.single('screenshot'), h(async (req, res) => {
+  const tenantId = workspace(req);
+  const { plan_type, amount, duration_days, utr_number, payment_mode = 'upi' } = req.body || {};
+  const expectedAmount = number(amount, 'Displayed amount', { min: 0.01, max: 99_999_999.99, optional: false });
+  const expectedDays = number(duration_days, 'Displayed duration', { min: 1, max: 36500, integer: true, optional: false });
+  const reference = text(utr_number, 'Transaction reference', { max: 64, optional: false }).toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9-]{5,63}$/.test(reference)) throw fail(400, 'Enter a valid UTR or payment reference.');
+  const mode = oneOf(payment_mode, 'Payment method', ['upi', 'neft', 'imps', 'card'], { optional: false });
+  const receipt = req.file;
+  if (!receipt || !matchesFileType(receipt.mimetype, receipt.buffer)) throw fail(400, 'Attach a valid receipt that matches the selected file type.');
+  const filename = `proof-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${extensions[receipt.mimetype]}`;
+  const storageKey = `private/payment-proofs/${tenantId}/${filename}`;
+  const directory = path.join(config.uploadDir, 'private', 'payment-proofs', tenantId);
+  const target = path.join(directory, filename);
+  let createdFile = false;
+  let payment;
+  try {
+    payment = await masterTx(async db => {
+      const tenant = await db.one('SELECT * FROM tenants WHERE id=$1 FOR UPDATE', [tenantId]);
+      if (!tenant || tenant.provisioning_state !== 'ready' || tenant.deletion_state !== 'none' || tenant.subscription_status === 'suspended') {
+        throw fail(409, 'This workspace cannot submit billing requests right now.');
       }
-      next();
-    })
-    .catch(next);
-};
-
-// POST /api/billing/submit-proof
-r.post('/submit-proof', requireVerifiedPaymentDetails, uploadProof.single('screenshot'), async (req, res) => {
-  const tenant = req.tenant;
-  if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-
-  const { plan_type, utr_number, payment_mode = 'upi' } = req.body || {};
-  if (!plan_type) return res.status(400).json({ error: 'Please select a subscription plan' });
-
-  const plan = PLANS.find(p => p.id === plan_type);
-  if (!plan || plan.price <= 0) return res.status(400).json({ error: 'Invalid plan selected' });
-
-  const cleanUtr = String(utr_number || '').trim();
-  if (!cleanUtr || cleanUtr.length < 6) {
-    return res.status(400).json({ error: 'Please enter a valid 12-digit UTR or Transaction reference number' });
+      if (isLifetimePlan(tenant.plan_type) && hasSubscriptionAccess(tenant)) throw fail(409, 'This workspace already has lifetime access.');
+      const plan = await requireCatalogPlan(db, plan_type, { paid: true });
+      if (Number(plan.price) !== expectedAmount || plan.duration_days !== expectedDays) {
+        throw fail(409, 'The plan price or duration changed. Refresh the plans and contact support if you already paid.');
+      }
+      const settings = await db.one("SELECT value FROM platform_settings WHERE key='bank_upi'");
+      if (!paymentMethodsFromSettings(settings?.value)) throw fail(503, 'Subscription payment details are not configured and verified yet.');
+      if (await db.one("SELECT id FROM subscription_payments WHERE tenant_id=$1 AND status='pending' LIMIT 1", [tenantId])) {
+        throw fail(409, 'A receipt is already under review for this workspace.');
+      }
+      await db.q("SELECT pg_advisory_xact_lock(hashtext('nivaas:payment:' || $1))", [reference]);
+      if (await db.one(`SELECT id FROM subscription_payments WHERE upper(trim(utr_number))=$1
+        AND status IN ('pending','approved') LIMIT 1`, [reference])) throw fail(409, 'This transaction reference has already been submitted.');
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      await fs.writeFile(target, receipt.buffer, { flag: 'wx', mode: 0o600 });
+      createdFile = true;
+      return db.one(`INSERT INTO subscription_payments
+        (tenant_id,plan_type,amount,duration_days,payment_mode,utr_number,screenshot_url,status)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'pending') RETURNING *`,
+      [tenantId, plan.id, plan.price, plan.duration_days, mode, reference, storageKey]);
+    });
+  } catch (error) {
+    if (createdFile) {
+      // Keep the receipt if the connection was lost after PostgreSQL committed.
+      const stored = await masterDb.one('SELECT id FROM subscription_payments WHERE screenshot_url=$1', [storageKey])
+        .catch(() => undefined);
+      if (stored === null) await fs.unlink(target).catch(() => {});
+    }
+    throw error;
   }
+  res.status(201).json({ ok: true, message: 'Receipt submitted for review.', payment: paymentView(payment) });
+}));
 
-  if (!req.file) {
-    return res.status(400).json({ error: 'Please upload a screenshot or receipt of the payment' });
-  }
+r.get('/history', allow('admin'), h(async (req, res) => {
+  const rows = await masterDb.many('SELECT * FROM subscription_payments WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 20', [workspace(req)]);
+  res.json({ payments: rows.map(payment => paymentView(payment)) });
+}));
 
-  const screenshotUrl = `/uploads/payment-proofs/${req.file.filename}`;
-
-  // Insert payment request into master database
-  const payment = await masterDb.one(
-    `INSERT INTO subscription_payments (
-       tenant_id, plan_type, amount, duration_days, payment_mode, utr_number, screenshot_url, status
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending') RETURNING *`,
-    [tenant.id, plan.id, plan.price, plan.durationDays, payment_mode, cleanUtr, screenshotUrl]
-  );
-
-  // Update tenant status to pending_verification
-  await masterDb.one(
-    `UPDATE tenants SET subscription_status = 'pending_verification', updated_at = now() WHERE id = $1 RETURNING id`,
-    [tenant.id]
-  );
-  clearTenantCache(tenant.slug);
-
-  res.json({
-    ok: true,
-    message: 'Payment proof submitted successfully! Our verification team will review and activate your subscription shortly.',
-    payment,
-  });
-});
-
-// GET /api/billing/history
-r.get('/history', async (req, res) => {
-  const tenant = req.tenant;
-  if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-
-  const rows = await masterDb.many(
-    `SELECT * FROM subscription_payments WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 20`,
-    [tenant.id]
-  );
-  res.json({ payments: rows });
-});
+r.get('/receipts/:id', allow('admin'), h((req, res) => servePaymentProof(req, res, workspace(req))));
 
 export default r;
-

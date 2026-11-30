@@ -7,6 +7,11 @@ export function installWorkflowProviders(record) {
     const target = new URL(url);
     if (target.hostname === '127.0.0.1' || target.hostname === 'localhost') return fetchLocally(url, options);
     if (target.hostname === 'graph.facebook.com') {
+      if (target.pathname.endsWith('/tenant-test-lead-ad')) {
+        return Response.json({ id: 'tenant-test-lead-ad', campaign_id: 'fixture-campaign', field_data: [
+          { name: 'full_name', values: ['Meta fixture lead'] }, { name: 'phone_number', values: ['919923450086'] },
+        ] });
+      }
       if (target.pathname.endsWith('/message_templates')) {
         return Response.json({ data: [{
           name: 'integration_visit_reminder', language: 'en', status: 'APPROVED',

@@ -6,6 +6,7 @@ import { one, many, q } from '../db.js';
 import { h, allow, fail } from '../lib/auth.js';
 import { settingsOf, merge, validateSettings } from '../settings.js';
 import { config } from '../config.js';
+import { workspacePublicUrl } from '../lib/tenant-catalog.js';
 import { maskPhoneRows } from '../lib/privacy.js';
 import { avatarUpload, privateFileKey, verifyUploadedFiles } from './projects.js';
 import { privateFileUrl } from './private-files.js';
@@ -33,7 +34,7 @@ r.get('/me', h(async (req, res) => {
   org.settings = settingsOf(org);
   if (req.user.role !== 'admin') delete org.settings.payment;
   const wa = await one(`SELECT id, display FROM wa_numbers WHERE user_id = $1`, [req.user.id]);
-  res.json({ user: { ...withPrivateAvatar(user, req.user), whatsapp: wa }, org, publicUrl: config.publicUrl });
+  res.json({ user: { ...withPrivateAvatar(user, req.user), whatsapp: wa }, org, publicUrl: workspacePublicUrl() });
 }));
 
 /** Sales agents set their own availability and AI twin. */
@@ -498,11 +499,14 @@ r.get('/integrations', allow('admin'), h(async (req, res) => {
   const org = await one(`SELECT id, bridge_secret FROM orgs WHERE id = $1`, [req.user.org]);
   const numbers = await many(`SELECT w.id, w.display, w.phone_number_id, w.waba_id, w.user_id, u.name AS agent FROM wa_numbers w LEFT JOIN users u ON u.id = w.user_id WHERE w.org_id = $1 ORDER BY w.user_id NULLS FIRST`, [req.user.org]);
   const pages = await many(`SELECT id, page_id, page_name, instagram_account_id, (access_token <> '') AS token_configured FROM meta_pages WHERE org_id = $1 ORDER BY page_name, page_id`, [req.user.org]);
+  const origin = workspacePublicUrl();
+  const sharedOrigin = config.saasMode ? `https://${config.baseDomain}` : null;
   res.json({
-    leadsathi: { webhook_url: `${config.publicUrl}/bridge/leadsathi/${org.id}?secret=${org.bridge_secret}` },
-    whatsapp: { webhook_url: `${config.publicUrl}/webhooks/whatsapp`, verify_token: config.meta.verifyToken,
+    leadsathi: { webhook_url: `${origin}/bridge/leadsathi/${org.id}?secret=${encodeURIComponent(org.bridge_secret)}` },
+    whatsapp: { webhook_url: `${origin}/webhooks/whatsapp`, shared_webhook_url: sharedOrigin && `${sharedOrigin}/webhooks/whatsapp`, verify_token: config.meta.verifyToken,
       webhook_enabled: config.meta.whatsappWebhookEnabled, numbers },
-    meta: { webhook_url: `${config.publicUrl}/webhooks/meta`, verify_token: config.meta.verifyToken, app_secret_configured: Boolean(config.meta.appSecret), pages,
+    meta: { webhook_url: `${origin}/webhooks/meta`, shared_webhook_url: sharedOrigin && `${sharedOrigin}/webhooks/meta`,
+      verify_token: config.meta.verifyToken, app_secret_configured: Boolean(config.meta.appSecret), pages,
       visit_reminder_template_configured: Boolean(config.meta.visitReminderTemplate), visit_reminder_template: config.meta.visitReminderTemplate || null,
       visit_reminder_template_language: config.meta.visitReminderTemplateLang },
   });
@@ -540,7 +544,9 @@ r.post('/integrations/whatsapp', allow('admin'), h(async (req, res) => {
   }
   const row = await one(`INSERT INTO wa_numbers (org_id, user_id, phone_number_id, waba_id, display, access_token) VALUES ($1,$2,$3,$4,$5,$6)
                          ON CONFLICT (phone_number_id) DO UPDATE SET user_id = EXCLUDED.user_id, waba_id = EXCLUDED.waba_id, display = EXCLUDED.display, access_token = EXCLUDED.access_token
+                         WHERE wa_numbers.org_id = EXCLUDED.org_id
                          RETURNING id, display, phone_number_id, user_id`, [req.user.org, user_id || null, phoneNumberId, cleanWaba, cleanDisplay, accessToken]);
+  if (!row) throw fail(409, 'This WhatsApp number is already registered to another organization.');
   res.json(row);
 }));
 r.delete('/integrations/whatsapp/:id', allow('admin'), h(async (req, res) => {

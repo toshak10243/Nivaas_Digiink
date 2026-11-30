@@ -1,6 +1,6 @@
 // No login needed: the shareable project/flat page, its enquiry form, and the LeadSathi bridge.
 import { Router } from 'express';
-import { one, many, q, tx } from '../db.js';
+import { one, many, q, tx, runWithTenant } from '../db.js';
 import { h, fail } from '../lib/auth.js';
 import { costSheet } from '../lib/pricing.js';
 import { settingsOf } from '../settings.js';
@@ -10,6 +10,8 @@ import { lockLeadVisits } from '../services/site-visits.js';
 import { normPhone } from '../services/meta.js';
 import { rateLimit } from '../lib/rate-limit.js';
 import { phone as validPhone, email as validEmail, futureDateTime, text, uuid } from '../lib/validate.js';
+import { workspaceCanAutomate } from '../lib/tenant-catalog.js';
+import { findSharedOwners, integrationKey } from '../services/tenant-integrations.js';
 
 const r = Router();
 
@@ -86,10 +88,21 @@ r.post('/p/:token/enquire', rateLimit({ windowMs: 10 * 60_000, limit: 8, key: re
 // ---------- LeadSathi → Nivaas ----------
 // In LeadSathi: Settings → Integrations → Webhook URL = the URL shown in Nivaas → Integrations.
 // LeadSathi posts {event: 'new_lead'|'hot_lead', lead: {id, name, phone, tag, summary, lead_fields, channel_type}}
-r.post('/bridge/leadsathi/:orgId', h(async (req, res) => {
+r.post('/bridge/leadsathi/:orgId', h(async (req, _res, next) => {
+  if (!req.sharedIntegration) return next();
+  const id = uuid(req.params.orgId, 'Organization ID').toLowerCase();
+  const secret = req.query.secret || req.get('x-nivaas-secret');
+  if (typeof secret !== 'string' || !secret || secret.length > 160) throw fail(401, 'Bad secret');
+  const owners = await findSharedOwners([{ channel: 'leadsathi', id }], secret);
+  const tenant = owners.get(integrationKey('leadsathi', id));
+  if (!tenant) throw fail(401, 'Bad secret');
+  req.tenant = tenant;
+  return runWithTenant(tenant, next);
+}), h(async (req, res) => {
   uuid(req.params.orgId, 'Organization ID');
   const org = await one(`SELECT * FROM orgs WHERE id = $1`, [req.params.orgId]);
   if (!org || (req.query.secret || req.get('x-nivaas-secret')) !== org.bridge_secret) throw fail(401, 'Bad secret');
+  if (!workspaceCanAutomate(req.tenant)) throw fail(402, 'An active workspace subscription is required for automated lead intake.');
   const { event, lead: L = {} } = req.body || {};
   if (!['new_lead', 'hot_lead'].includes(event)) throw fail(400, 'Unknown LeadSathi event');
   if (!L || typeof L !== 'object' || Array.isArray(L)) throw fail(400, 'Lead data must be an object');

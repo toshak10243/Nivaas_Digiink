@@ -23,7 +23,6 @@ async function main() {
       adminName: `${name} Admin`,
       phone,
       planType: plan,
-      durationDays: 7,
     });
     console.log('\n================== TENANT PROVISIONED SUCCESSFULLY ==================');
     console.log('Subdomain URL:    ', result.loginUrl);

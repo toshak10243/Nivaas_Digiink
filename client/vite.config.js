@@ -13,6 +13,6 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: 5180,
     fs: { allow: ['..'] },
-    proxy: Object.fromEntries(['/api', '/auth', '/p', '/uploads'].map(p => [p, 'http://localhost:4100'])),
+    proxy: Object.fromEntries(['/api', '/auth', '/p', '/uploads', '/private-files'].map(p => [p, 'http://localhost:4100'])),
   },
 }));

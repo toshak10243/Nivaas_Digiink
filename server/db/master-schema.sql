@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS subscription_payments (
   screenshot_url    text NOT NULL,
   status            text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
   rejection_reason  text,
+  review_notes      text,
   reviewed_by       uuid REFERENCES super_admins(id),
   reviewed_at       timestamptz,
   created_at        timestamptz NOT NULL DEFAULT now(),

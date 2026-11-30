@@ -1,15 +1,29 @@
 // WhatsApp Cloud API webhook — one URL for the builder's main number and every agent number.
 import { Router } from 'express';
 import { config } from '../config.js';
-import { one } from '../db.js';
+import { one, runWithTenant } from '../db.js';
 import { verifySignature } from '../services/meta.js';
 import { inbound } from '../services/twin.js';
 import { notify, notifyAdminsOnce, logLead } from '../services/notify.js';
 import { assignLead } from '../services/routing.js';
 import { phone as validPhone } from '../lib/validate.js';
 import { parseMetaWebhook } from '../services/meta-events.js';
+import { workspaceCanAutomate } from '../lib/tenant-catalog.js';
+import { findSharedOwners, integrationKey } from '../services/tenant-integrations.js';
+import { h } from '../lib/auth.js';
 
 const r = Router();
+
+async function eventRouter(req, assets) {
+  if (!req.sharedIntegration) {
+    return (_channel, _id, work) => workspaceCanAutomate(req.tenant) ? work() : undefined;
+  }
+  const owners = await findSharedOwners(assets);
+  return (channel, id, work) => {
+    const tenant = owners.get(integrationKey(channel, id));
+    if (tenant && workspaceCanAutomate(tenant)) return runWithTenant(tenant, work);
+  };
+}
 
 // Facebook Lead Ads webhook verification (the same app-level verification token as WhatsApp).
 r.get('/meta', (req, res) =>
@@ -86,7 +100,8 @@ async function receiveLeadAd(pageId, leadgenId) {
 
 async function receiveMetaMessage(platform, accountId, event) {
   const page = platform === 'instagram'
-    ? await one(`SELECT * FROM meta_pages WHERE instagram_account_id=$1`, [String(accountId)])
+    ? await one(`SELECT * FROM meta_pages WHERE instagram_account_id=$1
+        AND (SELECT count(*) FROM meta_pages WHERE instagram_account_id=$1)=1`, [String(accountId)])
     : await one(`SELECT * FROM meta_pages WHERE page_id=$1`, [String(accountId)]);
   const senderId = event.sender?.id;
   const message = event.message;
@@ -123,31 +138,40 @@ async function receiveMetaMessage(platform, accountId, event) {
   if (conversation.assigned_to) await notify(page.org_id, conversation.assigned_to, 'meta_message', `New ${platform} message from ${conversation.name || 'a lead'}.`, `/chats?meta=${conversation.id}`);
 }
 
-r.post('/meta', async (req, res) => {
+const metaChannel = platform => platform === 'instagram' ? 'instagram' : 'page';
+
+async function recordMetaDelivery({ platform, accountId, id }) {
+  await one(`UPDATE meta_messages m SET delivery_status='delivered', status_updated_at=now()
+    FROM meta_conversations c JOIN meta_pages p ON p.id=c.meta_page_id
+    WHERE m.conversation_id=c.id AND m.external_id=$1 AND c.platform=$2 AND m.sender='agent'
+      AND (CASE WHEN $2='instagram' THEN p.instagram_account_id ELSE p.page_id END)=$3 RETURNING m.id`, [id, platform, accountId]);
+}
+
+async function reportMetaFailure(channel, accountId, error) {
+  const page = await one(`SELECT org_id FROM meta_pages WHERE
+    (CASE WHEN $1='instagram' THEN instagram_account_id ELSE page_id END)=$2`, [channel, accountId]).catch(() => null);
+  if (page) await notifyAdminsOnce(page.org_id, 'integration_error', `Meta webhook import failed: ${String(error.message).slice(0, 350)}`, '/settings').catch(() => {});
+  console.error('[meta webhook]', channel, error.message);
+}
+
+r.post('/meta', h(async (req, res) => {
   if (!verifySignature(req.rawBody, req.get('x-hub-signature-256'))) return res.sendStatus(401);
-  const { leadAds, messages: dmEvents, deliveryIds } = parseMetaWebhook(req.body);
-  for (const delivery of deliveryIds) await one(`UPDATE meta_messages SET delivery_status='delivered', status_updated_at=now()
-    WHERE external_id=$1 RETURNING id`, [delivery]).catch(() => null);
+  const { leadAds, messages, deliveries } = parseMetaWebhook(req.body);
+  const route = await eventRouter(req, [
+    ...leadAds.map(({ pageId }) => ({ channel: 'page', id: pageId })),
+    ...[...messages, ...deliveries].map(({ platform, accountId }) => ({ channel: metaChannel(platform), id: accountId })),
+  ]);
   res.sendStatus(200);
-  for (const { pageId, leadgenId } of leadAds) {
-    try { await receiveLeadAd(pageId, leadgenId); }
-    catch (error) {
-      const page = await one(`SELECT org_id FROM meta_pages WHERE page_id=$1`, [String(pageId)]).catch(() => null);
-      if (page) await notifyAdminsOnce(page.org_id, 'integration_error', `Facebook Lead Ads import failed: ${String(error.message).slice(0,350)}`, '/settings').catch(() => {});
-      console.error('[meta leadgen]', error.message);
-    }
-  }
-  for (const { platform, accountId, event } of dmEvents) {
-    try { await receiveMetaMessage(platform, accountId, event); }
-    catch (error) {
-      const page = platform === 'instagram'
-        ? await one(`SELECT org_id FROM meta_pages WHERE instagram_account_id=$1`, [String(accountId)]).catch(() => null)
-        : await one(`SELECT org_id FROM meta_pages WHERE page_id=$1`, [String(accountId)]).catch(() => null);
-      if (page) await notifyAdminsOnce(page.org_id, 'integration_error', `Meta ${platform} message import failed: ${String(error.message).slice(0,350)}`, '/settings').catch(() => {});
-      console.error(`[meta ${platform}]`, error.message);
-    }
-  }
-});
+  for (const { pageId, leadgenId } of leadAds) await route('page', pageId, async () => {
+    try { await receiveLeadAd(pageId, leadgenId); } catch (error) { await reportMetaFailure('page', pageId, error); }
+  });
+  for (const { platform, accountId, event } of messages) await route(metaChannel(platform), accountId, async () => {
+    try { await receiveMetaMessage(platform, accountId, event); } catch (error) { await reportMetaFailure(metaChannel(platform), accountId, error); }
+  });
+  for (const delivery of deliveries) await route(metaChannel(delivery.platform), delivery.accountId, async () => {
+    try { await recordMetaDelivery(delivery); } catch (error) { await reportMetaFailure(metaChannel(delivery.platform), delivery.accountId, error); }
+  });
+}));
 
 r.use('/whatsapp', (_req, res, next) => config.meta.whatsappWebhookEnabled
   ? next()
@@ -157,34 +181,47 @@ r.get('/whatsapp', (req, res) =>
   req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === config.meta.verifyToken
     ? res.send(req.query['hub.challenge']) : res.sendStatus(403));
 
-r.post('/whatsapp', async (req, res) => {
-  if (!verifySignature(req.rawBody, req.get('x-hub-signature-256'))) return res.sendStatus(401);
-  res.sendStatus(200);
-  try {
-    for (const e of req.body.entry || []) for (const ch of e.changes || []) {
-      const v = ch.value || {};
-      for (const status of v.statuses || []) {
-        const delivery = String(status.status || '').toLowerCase();
-        if (!status.id || !['sent', 'delivered', 'read', 'failed', 'deleted'].includes(delivery)) continue;
-        const error = (status.errors || []).map(item => [item.code, item.title || item.message].filter(Boolean).join(': ')).join('; ').slice(0, 1000) || null;
-        const updated = await one(`UPDATE chat_messages m SET delivery_status = $2, delivery_error = $3, status_updated_at = now()
-          FROM chats c WHERE m.chat_id = c.id AND m.ext_id = $1 RETURNING c.org_id, m.chat_id`, [status.id, delivery, error]);
-        await one(`UPDATE visit_reminder_deliveries SET status=$2,error=$3,updated_at=now() WHERE external_id=$1 RETURNING id`,
-          [status.id, delivery === 'deleted' ? 'failed' : delivery, error]).catch(() => null);
-        if (delivery === 'failed' && updated) {
-          await notifyAdminsOnce(updated.org_id, 'integration_error', `WhatsApp reported a failed message${error ? `: ${error}` : '.'}`, `/chats/${updated.chat_id}`);
-        }
-      }
-      if (!v.messages) continue;
-      const num = await one(`SELECT * FROM wa_numbers WHERE phone_number_id = $1`, [v.metadata?.phone_number_id]);
-      if (!num) continue;
-      const names = Object.fromEntries((v.contacts || []).map(c => [c.wa_id, c.profile?.name]));
-      for (const m of v.messages) {
-        const text = m.text?.body || m.button?.text || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || `[${m.type}]`;
-        await inbound(num, { from: m.from, name: names[m.from], text, extId: m.id });
-      }
+async function receiveWhatsAppBatch(value, senderId, allowLegacyStatus) {
+  const number = senderId ? await one('SELECT * FROM wa_numbers WHERE phone_number_id=$1', [senderId]) : null;
+  if (!number && !allowLegacyStatus) return;
+  for (const status of value.statuses || []) {
+    const delivery = String(status.status || '').toLowerCase();
+    if (!status.id || !['sent', 'delivered', 'read', 'failed', 'deleted'].includes(delivery)) continue;
+    const error = (status.errors || []).map(item => [item.code, item.title || item.message].filter(Boolean).join(': ')).join('; ').slice(0, 1000) || null;
+    const updated = await one(`UPDATE chat_messages m SET delivery_status=$2, delivery_error=$3, status_updated_at=now()
+      FROM chats c WHERE m.chat_id=c.id AND m.ext_id=$1
+        AND ($4::uuid IS NULL OR c.wa_number_id=$4) RETURNING c.org_id,c.id AS chat_id`,
+    [status.id, delivery, error, number?.id || null]);
+    if (updated) await one(`UPDATE visit_reminder_deliveries SET status=$2,error=$3,updated_at=now()
+      WHERE external_id=$1 AND org_id=$4 RETURNING id`, [status.id, delivery === 'deleted' ? 'failed' : delivery, error, updated.org_id]);
+    if (delivery === 'failed' && updated) {
+      await notifyAdminsOnce(updated.org_id, 'integration_error', `WhatsApp reported a failed message${error ? `: ${error}` : '.'}`, `/chats/${updated.chat_id}`);
     }
-  } catch (err) { console.error('[whatsapp]', err); }
-});
+  }
+  if (!number) return;
+  const names = Object.fromEntries((value.contacts || []).map(contact => [contact.wa_id, contact.profile?.name]));
+  for (const message of value.messages || []) {
+    const text = message.text?.body || message.button?.text || message.interactive?.button_reply?.title ||
+      message.interactive?.list_reply?.title || `[${message.type}]`;
+    await inbound(number, { from: message.from, name: names[message.from], text, extId: message.id });
+  }
+}
+
+r.post('/whatsapp', h(async (req, res) => {
+  if (!verifySignature(req.rawBody, req.get('x-hub-signature-256'))) return res.sendStatus(401);
+  const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+  const batches = entries.flatMap(entry => (Array.isArray(entry?.changes) ? entry.changes : []).map(change => {
+    const value = change?.value || {};
+    return { value, senderId: String(value.metadata?.phone_number_id || '') };
+  }));
+  const route = await eventRouter(req, batches.map(({ senderId }) => ({ channel: 'whatsapp', id: senderId })));
+  res.sendStatus(200);
+  for (const { value, senderId } of batches) await route('whatsapp', senderId, async () => {
+    try {
+      // Older standalone delivery callbacks may omit the sender ID.
+      await receiveWhatsAppBatch(value, senderId, !senderId && !req.sharedIntegration && !req.tenant);
+    } catch (error) { console.error('[whatsapp webhook]', error.message); }
+  });
+}));
 
 export default r;
