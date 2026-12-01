@@ -66,6 +66,7 @@ function Thread({ id, me, say, go, onChange }) {
   const [testMessages, setTestMessages] = useState([]);
   const [testText, setTestText] = useState('');
   const [testError, setTestError] = useState('');
+  const [showAiTest, setShowAiTest] = useState(false);
   const [busy, setBusy] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templates, setTemplates] = useState(null);
@@ -136,7 +137,7 @@ function Thread({ id, me, say, go, onChange }) {
         {busy && <div className="typing">Working <i /><i /><i /></div>}
       </div>
       <div className="composer">
-        {api.mode !== 'demo' && <div className="demosim">
+        {api.mode !== 'demo' && showAiTest && <div className="demosim">
           <div className="mode"><span className="k">Demo AI:</span> customer ka message likho; AI isi chat mein reply karega.</div>
           <div className="quick">{['Aravali Heights mein kya options hain?', 'Site visit karni hai'].map(message => <button key={message} disabled={busy} onClick={() => setTestText(message)}>{message}</button>)}<button disabled={busy} onClick={() => { setTestMessages([]); setTestError(''); }}>Clear test</button></div>
           {testError && <p role="alert">{testError}</p>}
@@ -156,7 +157,12 @@ function Thread({ id, me, say, go, onChange }) {
             </form>
           </div>
         )}
-        {api.mode !== 'demo' && <button className="btn sm" type="button" onClick={openTemplates}><Icon name="receipt" />Approved templates</button>}
+        {api.mode !== 'demo' && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button className="btn sm" type="button" onClick={openTemplates}><Icon name="receipt" />Approved templates</button>
+            <button className={`btn sm ${showAiTest ? 'sun' : ''}`} type="button" onClick={() => setShowAiTest(v => !v)}><Icon name="spark" />{showAiTest ? 'Hide AI Test' : 'Test AI'}</button>
+          </div>
+        )}
         <form className="sendrow" onSubmit={e => { e.preventDefault(); send(); }}>
           <input className="input" aria-label="Your reply" placeholder="Reply as yourself…" value={text} onChange={e => setText(e.target.value)} />
           <button className="btn ink" disabled={busy || !text.trim()}><Icon name="send" />Send</button>
