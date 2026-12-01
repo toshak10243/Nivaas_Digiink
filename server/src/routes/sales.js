@@ -14,6 +14,7 @@ import { sendMetaDm } from '../services/meta.js';
 import { config } from '../config.js';
 import { workspacePublicUrl } from '../lib/tenant-catalog.js';
 import { resolveObjection, generateHandoverBrief, generateVisitPassportData } from '../services/gemini.js';
+import { validatePreview, reservePreview, previewReply } from '../services/ai-preview.js';
 import { email as validEmail, phone as validPhone, number, date as dateValue, futureDateTime, oneOf, text, uuid } from '../lib/validate.js';
 import { protectCustomerFields, protectCustomerRows } from '../lib/privacy.js';
 import { signPrivateUrl } from './private-files.js';
@@ -672,6 +673,16 @@ r.get('/whatsapp/templates', allow('admin', 'sales'), h(async (req, res) => {
   catch (error) {
     await notifyAdminsOnce(req.user.org, 'integration_error', `WhatsApp template sync failed: ${String(error.message).slice(0, 400)}`, '/settings');
     throw fail(502, `Could not load WhatsApp templates: ${error.message}`);
+  }
+}));
+r.post('/chats/:id/ai-preview', allow('admin', 'sales'), h(async (req, res) => {
+  const c = await chatFor(req.user, req.params.id);
+  const input = validatePreview(req.body);
+  const release = reservePreview(req.user.id);
+  try {
+    res.json(await previewReply(c, input));
+  } finally {
+    release();
   }
 }));
 r.post('/chats/:id/messages', allow('admin', 'sales'), h(async (req, res) => {
