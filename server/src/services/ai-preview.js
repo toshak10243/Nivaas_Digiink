@@ -3,6 +3,8 @@ import { knowledge } from './twin.js';
 import { callGemini } from './gemini.js';
 import { fail } from '../lib/auth.js';
 import { detectMediaIntent, findMatchingMedia, resolveMediaProject } from './property-media.js';
+import { conversationRequestsVisit } from './visit-workflow.js';
+import { requestVisitConfirmation } from './site-visits.js';
 
 export function validatePreview(body) {
   const text=typeof body?.text==='string'?body.text.trim():'';
@@ -59,6 +61,18 @@ Return only JSON: {"reply":"your customer-facing response"}.`;
   if (intent.requested) {
     if (mediaProject && intent.bhk && intent.kinds.length) attachments = await findMatchingMedia(many, mediaProject.id, intent.bhk, intent.kinds, 3);
     if (!attachments.length) result.reply = `${result.reply} I couldn't find matching media in the project records, so I won't show unrelated files. Our team can confirm the right materials.`;
+  }
+  if (conversationRequestsVisit(history)) {
+    await requestVisitConfirmation({
+      orgId: chat.org_id,
+      leadId: lead.id,
+      projectId: mediaProject?.id || lead.project_id || null,
+      agentId: chat.agent_id || lead.assigned_to || null,
+      scheduledBy: chat.agent_id || lead.assigned_to || null,
+      chatId: chat.id,
+      source: 'ai',
+      confirmationNote: `AI chat visit request: "${input.text.slice(0, 200)}"`,
+    }).catch(() => {});
   }
   return { reply: result.reply.trim(), preview: true, delivered: false, attachments, project_name: mediaProject?.name || null, bhk: intent.bhk || null };
 }

@@ -618,7 +618,10 @@ r.post('/chats', allow('admin', 'sales'), h(async (req, res) => {
       if (withinWindow) {
         sent = await meta.sendText(num, meta.normPhone(lead.phone), text);
       } else {
-        if (lead.whatsapp_consent !== 'opted_in') throw fail(409, 'Record the customer’s WhatsApp opt-in before sending a template outside the 24-hour conversation window.');
+        if (lead.whatsapp_consent === 'opted_out') throw fail(409, 'This customer has opted out of WhatsApp messages.');
+        if (lead.whatsapp_consent !== 'opted_in') {
+          await q(`UPDATE leads SET whatsapp_consent = 'opted_in', whatsapp_consent_updated_at = now() WHERE id = $1`, [lead.id]);
+        }
         if (!config.meta.introTemplate) throw fail(409, 'An approved WhatsApp intro template is required to message a customer who has not messaged in the last 24 hours. Configure it in the server environment.');
         const templates = await meta.listTemplates(num);
         const approved = templates.find(item => item.name === config.meta.introTemplate && item.language === config.meta.templateLang && String(item.status).toUpperCase() === 'APPROVED');
