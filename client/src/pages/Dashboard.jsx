@@ -12,9 +12,13 @@ const INV = [
 ];
 
 export default function Dashboard({ me, go, say }) {
-  const [d, reload] = useLoad(() => api.get('/api/dashboard'), []);
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const query = from && to ? `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` : (month ? `?month=${encodeURIComponent(month)}` : '');
+  const [d, reload] = useLoad(() => api.get('/api/dashboard' + query), [query]);
   if (!d) return <div className="page"><Loading /></div>;
-  if (d.role === 'admin') return <Admin d={d} me={me} go={go} say={say} />;
+  if (d.role === 'admin') return <Admin d={d} me={me} go={go} say={say} month={month} setMonth={setMonth} from={from} setFrom={setFrom} to={to} setTo={setTo} />;
   if (d.role === 'maintenance') return <Maint d={d} go={go} me={me} />;
   if (d.role === 'broker') return <Broker d={d} me={me} go={go} say={say} reload={reload} />;
   return <Sales d={d} me={me} go={go} say={say} reload={reload} />;
@@ -32,7 +36,7 @@ function Kpi({ icon, tone, label, value, detail, progress }) {
   </article>;
 }
 
-function Admin({ d, me, go }) {
+function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
   const [analyticsMonths, setAnalyticsMonths] = useState(6);
   const [analytics] = useLoad(() => api.get(`/api/dashboard/analytics?months=${analyticsMonths}`), [analyticsMonths]);
   const inv = Object.fromEntries(d.inventory.map(x => [x.status, x.n]));
@@ -68,6 +72,27 @@ function Admin({ d, me, go }) {
         <button className="btn" onClick={() => go('bookings')}><Icon name="receipt" />Registry Day Manager</button>
       </div>
     </section>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, justifyContent: 'space-between', background: '#fff', padding: '10px 14px', borderRadius: 12, border: '1px solid var(--line)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-2)' }}>Filter by:</span>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--ink-3)' }}>
+          Month
+          <input type="month" className="input" style={{ width: 'auto', padding: '5px 10px', fontSize: 12.5 }} value={month} onChange={e => { setMonth(e.target.value); setFrom(''); setTo(''); }} />
+        </label>
+        <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>or</span>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--ink-3)' }}>
+          From
+          <input type="date" className="input" style={{ width: 'auto', padding: '5px 10px', fontSize: 12.5 }} value={from} onChange={e => setFrom(e.target.value)} />
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--ink-3)' }}>
+          To
+          <input type="date" className="input" style={{ width: 'auto', padding: '5px 10px', fontSize: 12.5 }} value={to} onChange={e => setTo(e.target.value)} />
+        </label>
+      </div>
+      {(from || to || month !== new Date().toISOString().slice(0, 7)) && (
+        <button type="button" className="btn sm" onClick={() => { setMonth(new Date().toISOString().slice(0, 7)); setFrom(''); setTo(''); }}>Reset to This Month</button>
+      )}
+    </div>
     <section className="admin-kpi-grid">
       <Kpi icon="layers" tone="green" label="Gross Sales Booked" value={money(d.sales.value)} detail={<><b className="mini-badge">{d.sales.units} units</b> this calendar month</>} />
       <Kpi icon="wallet" tone="gold" label="Collections Deposited" value={money(d.collected)} detail="Milestone payments received in escrow" />

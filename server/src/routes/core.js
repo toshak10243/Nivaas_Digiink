@@ -75,11 +75,24 @@ r.post('/me/avatar', avatarUpload.array('files', 1), verifyUploadedFiles, h(asyn
 // ---------- Dashboard ----------
 r.get('/dashboard', h(async (req, res) => {
   const { org, id, role } = req.user;
-  const month = `date_trunc('month', now())`;
+  const { month: qMonth, from: qFrom, to: qTo } = req.query;
+  let startExpr = `date_trunc('month', now())`;
+  let endExpr = `date_trunc('month', now()) + interval '1 month'`;
+  const dateParams = [];
+  if (qFrom && qTo && /^\d{4}-\d{2}-\d{2}$/.test(qFrom) && /^\d{4}-\d{2}-\d{2}$/.test(qTo)) {
+    dateParams.push(qFrom, qTo);
+    startExpr = `$2::date`;
+    endExpr = `($3::date + interval '1 day')`;
+  } else if (qMonth && /^\d{4}-\d{2}$/.test(qMonth)) {
+    dateParams.push(`${qMonth}-01`);
+    startExpr = `date_trunc('month', $2::date)`;
+    endExpr = `date_trunc('month', $2::date) + interval '1 month'`;
+  }
+  const month = startExpr;
   if (role === 'admin') {
     const inv = await many(`SELECT u.status, count(*)::int AS n FROM units u JOIN projects p ON p.id = u.project_id WHERE p.org_id = $1 GROUP BY 1`, [org]);
-    const sales = await one(`SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND status <> 'cancelled' AND booking_date >= ${month}`, [org]);
-    const collected = await one(`SELECT coalesce(sum(p.amount),0) AS amount FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE b.org_id = $1 AND p.paid_on >= ${month}`, [org]);
+    const sales = await one(`SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND status <> 'cancelled' AND booking_date >= ${startExpr} AND booking_date < ${endExpr}`, [org, ...dateParams]);
+    const collected = await one(`SELECT coalesce(sum(p.amount),0) AS amount FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE b.org_id = $1 AND p.paid_on >= ${startExpr} AND p.paid_on < ${endExpr}`, [org, ...dateParams]);
     const pipeline = await many(`SELECT stage, count(*)::int AS n FROM leads WHERE org_id = $1 GROUP BY 1`, [org]);
     const visitScope = `v.org_id = $1 AND v.status IN ('scheduled','confirmed') AND v.scheduled_at > now() - interval '4 hours'`;
     const visits = await many(`SELECT v.id, v.lead_id, v.scheduled_at, v.status, v.visitors_count, v.transport, l.name, l.phone, u.name AS agent FROM site_visits v JOIN leads l ON l.id = v.lead_id LEFT JOIN users u ON u.id = v.agent_id
@@ -93,8 +106,8 @@ r.get('/dashboard', h(async (req, res) => {
                                   ORDER BY l.followup_at ASC LIMIT 8`, [org]);
     const tickets = await one(`SELECT count(*) FILTER (WHERE status IN ('open','in_progress'))::int AS open, count(*) FILTER (WHERE status IN ('open','in_progress') AND sla_due_at < now())::int AS late FROM tickets WHERE org_id = $1`, [org]);
     const board = await many(`SELECT u.id, u.name, u.role, count(b.id)::int AS units, coalesce(sum(b.deal_value),0) AS value
-                              FROM users u LEFT JOIN bookings b ON (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled' AND b.booking_date >= ${month}
-                              WHERE u.org_id = $1 AND u.role IN ('sales','broker') AND u.active GROUP BY u.id ORDER BY units DESC, value DESC LIMIT 8`, [org]);
+                              FROM users u LEFT JOIN bookings b ON (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled' AND b.booking_date >= ${startExpr} AND b.booking_date < ${endExpr}
+                              WHERE u.org_id = $1 AND u.role IN ('sales','broker') AND u.active GROUP BY u.id ORDER BY units DESC, value DESC LIMIT 8`, [org, ...dateParams]);
     const trend = await many(`SELECT to_char(d, 'YYYY-MM') AS month, coalesce(sum(b.deal_value),0) AS value, count(b.id)::int AS units
                               FROM generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') d
                               LEFT JOIN bookings b ON b.org_id = $1 AND b.status <> 'cancelled' AND date_trunc('month', b.booking_date) = d GROUP BY 1 ORDER BY 1`, [org]);
