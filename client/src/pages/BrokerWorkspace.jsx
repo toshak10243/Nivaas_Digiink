@@ -1,4 +1,5 @@
 import React from 'react';
+import { api } from '../api/index.js';
 import { Icon, Avatar, Pill, useLoad, Loading, Empty } from '../components/ui.jsx';
 import { inr, date, ago } from '../lib/format.js';
 
