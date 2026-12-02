@@ -52,6 +52,21 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
     ['visit', 'Site Visit', (pipe.visit_scheduled || 0) + (pipe.visit_done || 0)], ['negotiation', 'Negotiation', pipe.negotiation || 0],
     ['booked', 'Booked', pipe.booked || 0], ['lost', 'Lost', pipe.lost || 0],
   ];
+  const isFiltered = Boolean((from && to) || (month && month !== new Date().toISOString().slice(0, 7)));
+  const bottomGrid = (
+    <section className="admin-bottom-grid">
+      <article className="card admin-panel performers-panel">
+        <header className="admin-panel-head"><h3><Icon name="trophy" />{isFiltered ? 'Top Performers (Filtered)' : 'Top Performers This Month'}</h3><button className="admin-text-action" onClick={() => go('team')}>View All <Icon name="arrow" /></button></header>
+        <div className="performer-table-wrap"><table className="performer-table"><thead><tr><th>Rank</th><th>Name &amp; Role</th><th>Category</th><th>Deals</th><th>Value (Cr)</th></tr></thead><tbody>
+          {d.leaderboard.slice(0, 5).map((person, index) => <tr key={person.id}><td>{index + 1}</td><td><span className="performer-name"><Avatar name={person.name} size="sm" /><b>{person.name}</b><small>{person.role === 'broker' ? 'Channel Partner' : 'Sales Executive'}</small></span></td><td>{person.role === 'broker' ? 'Channel Partner' : 'Sales Team'}</td><td>{person.units}</td><td>₹{(Number(person.value || 0) / 10000000).toFixed(2)}</td></tr>)}
+        </tbody></table>{d.leaderboard.length === 0 && <div className="admin-empty-compact">No bookings recorded for this period.</div>}</div>
+      </article>
+      <article className="card admin-panel visits-panel">
+        <header className="admin-panel-head"><h3><Icon name="calendar" />Upcoming Site Visits</h3><button className="admin-text-action" onClick={() => go('visits')}>View Calendar <Icon name="arrow" /></button></header>
+        {upcomingVisits.length === 0 ? <div className="visits-empty"><span><Icon name="calendar" /></span><p>No site visits scheduled in next 7 days</p><button className="btn ink" onClick={() => go('visits')}>Schedule Site Visit</button></div> : <div className="visits-list">{upcomingVisits.slice(0, 4).map(visit => <button key={visit.id} onClick={() => go('leads/' + visit.lead_id)}><time>{dateTime(visit.scheduled_at)}</time><span><b>{visit.name}</b><small>{visit.agent || 'Unassigned advisor'}</small></span><Icon name="arrow" /></button>)}</div>}
+      </article>
+    </section>
+  );
   const ticks = [1, .75, .5, .25, 0];
   return <div className="page admin-dashboard">
     <section className="dash-hero">
@@ -99,6 +114,7 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
       <Kpi icon="calendar" tone="blue" label="Available Inventory" value={<>{inv.available || 0}<small> / {total}</small></>} detail={<>{inv.hold || 0} on hold &middot; {inv.booked || 0} booked</>} progress={total ? (inv.available || 0) / total * 100 : 0} />
       <Kpi icon="alert" tone="red" label="Open Complaints" value={d.tickets.open} detail={d.tickets.late ? <b className="mini-badge warning">{d.tickets.late} past 24h SLA</b> : <b className="mini-badge">All within 24h SLA</b>} />
     </section>
+    {isFiltered && bottomGrid}
     <section className="admin-analytics-grid">
       <article className="card admin-panel absorption-panel">
         <header className="admin-panel-head"><h3><Icon name="chart" />Inventory Absorption &amp; 6-Month Trend</h3><span>{total} units across all projects</span></header>
@@ -131,18 +147,7 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
         <div className="report-source-list"><b>Lead sources · selected period</b>{analytics.sources.length ? analytics.sources.map(row => <div key={row.source}><span>{row.source.replaceAll('_', ' ')}</span><strong>{row.leads}</strong></div>) : <small>No leads in this period.</small>}</div>
       </div>}
     </section>
-    <section className="admin-bottom-grid">
-      <article className="card admin-panel performers-panel">
-        <header className="admin-panel-head"><h3><Icon name="trophy" />Top Performers This Month</h3><button className="admin-text-action" onClick={() => go('team')}>View All <Icon name="arrow" /></button></header>
-        <div className="performer-table-wrap"><table className="performer-table"><thead><tr><th>Rank</th><th>Name &amp; Role</th><th>Category</th><th>Deals</th><th>Value (Cr)</th></tr></thead><tbody>
-          {d.leaderboard.slice(0, 5).map((person, index) => <tr key={person.id}><td>{index + 1}</td><td><span className="performer-name"><Avatar name={person.name} size="sm" /><b>{person.name}</b><small>{person.role === 'broker' ? 'Channel Partner' : 'Sales Executive'}</small></span></td><td>{person.role === 'broker' ? 'Channel Partner' : 'Sales Team'}</td><td>{person.units}</td><td>₹{(Number(person.value || 0) / 10000000).toFixed(2)}</td></tr>)}
-        </tbody></table>{d.leaderboard.length === 0 && <div className="admin-empty-compact">No bookings recorded this month.</div>}</div>
-      </article>
-      <article className="card admin-panel visits-panel">
-        <header className="admin-panel-head"><h3><Icon name="calendar" />Upcoming Site Visits</h3><button className="admin-text-action" onClick={() => go('visits')}>View Calendar <Icon name="arrow" /></button></header>
-        {upcomingVisits.length === 0 ? <div className="visits-empty"><span><Icon name="calendar" /></span><p>No site visits scheduled in next 7 days</p><button className="btn ink" onClick={() => go('visits')}>Schedule Site Visit</button></div> : <div className="visits-list">{upcomingVisits.slice(0, 4).map(visit => <button key={visit.id} onClick={() => go('leads/' + visit.lead_id)}><time>{dateTime(visit.scheduled_at)}</time><span><b>{visit.name}</b><small>{visit.agent || 'Unassigned advisor'}</small></span><Icon name="arrow" /></button>)}</div>}
-      </article>
-    </section>
+    {!isFiltered && bottomGrid}
     {d.followups?.length > 0 && <section className="card admin-panel admin-followups"><header className="admin-panel-head"><h3>Pending &amp; Today&apos;s Follow-up Agenda</h3><span>{d.followups.length} scheduled client touches</span></header><div className="list">{d.followups.map(f => <div key={f.id} className="lrow"><span className="when">{dateTime(f.followup_at)}</span><button className="linkbtn" style={{ flex: 1, textAlign: 'left' }} onClick={() => go('leads/' + f.id)}><b>{f.name}</b><span className="muted"> &middot; {phone(f.phone)} &middot; Advisor: {f.agent || 'Unassigned'}</span></button></div>)}</div></section>}
   </div>;
 }
