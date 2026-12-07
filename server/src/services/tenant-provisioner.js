@@ -97,11 +97,13 @@ async function seedTenant(tenant, password) {
     try {
       await client.query(`INSERT INTO orgs (id,name,email,phone) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING`,
         [tenant.id, tenant.name, tenant.admin_email, tenant.phone]);
-      const admin = await client.query(`INSERT INTO users (org_id,role,name,email,phone,password_hash,must_change_password)
-        VALUES ($1,'admin',$2,$3,$4,$5,true)
+      const team = await client.query(`INSERT INTO teams (org_id,role,name) VALUES ($1,'admin','Admin Team')
+        ON CONFLICT (org_id,role,name) DO UPDATE SET name=EXCLUDED.name RETURNING id`, [tenant.id]);
+      const admin = await client.query(`INSERT INTO users (org_id,role,team_id,name,email,phone,password_hash,must_change_password)
+        VALUES ($1,'admin',$6,$2,$3,$4,$5,true)
         ON CONFLICT (org_id,email) DO UPDATE SET password_hash=EXCLUDED.password_hash
         WHERE users.role='admin' AND users.must_change_password
-        RETURNING id`, [tenant.id, tenant.admin_name, tenant.admin_email, tenant.phone, hash]);
+        RETURNING id`, [tenant.id, tenant.admin_name, tenant.admin_email, tenant.phone, hash, team.rows[0].id]);
       if (admin.rowCount !== 1) throw new Error('Existing administrator does not match the provisioning reservation.');
       await client.query('COMMIT');
     } catch (error) {

@@ -23,9 +23,14 @@ try {
   if (process.argv.includes('--reset')) await q('TRUNCATE orgs CASCADE');
   const org = (await q(`INSERT INTO orgs (name, phone, email, address, rera_promoter, settings) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, bridge_secret`,
     [S.org.name, S.org.phone, S.org.email, S.org.address, S.org.rera_promoter, S.org.settings])).rows[0];
+  const teams = {};
+  for (const role of ['admin', 'sales', 'broker', 'maintenance']) {
+    teams[role] = (await q(`INSERT INTO teams (org_id, role, name) VALUES ($1,$2,$3) RETURNING id`,
+      [org.id, role, `Existing ${role[0].toUpperCase() + role.slice(1)} Team`])).rows[0].id;
+  }
   const staffPw = await bcrypt.hash('nivaas123', 10), custPw = await bcrypt.hash('home1234', 10);
-  for (const u of S.users) await q(`INSERT INTO users (id, org_id, role, name, email, phone, password_hash, profile) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [uid(u.id), org.id, u.role, u.name, u.email, u.phone, u.role === 'customer' ? custPw : staffPw, u.profile]);
+  for (const u of S.users) await q(`INSERT INTO users (id, org_id, role, team_id, name, email, phone, password_hash, profile) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [uid(u.id), org.id, u.role, teams[u.role] || null, u.name, u.email, u.phone, u.role === 'customer' ? custPw : staffPw, u.profile]);
 
   const types = {};
   for (const p of S.projects) {

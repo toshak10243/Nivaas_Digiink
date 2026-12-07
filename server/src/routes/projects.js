@@ -364,9 +364,12 @@ r.post('/projects/:id/media', allow('admin'), upload.array('files', 20), verifyU
     const kindRequested = req.body.kind || 'image';
     oneOf(kindRequested, 'Media type', ['image', 'video', 'floorplan', 'brochure'], { optional: false });
     const unitTypeId = req.body.unit_type_id || null;
+    const unitId = req.body.unit_id || null;
     if (unitTypeId) uuid(unitTypeId, 'Flat type ID');
+    if (unitId) uuid(unitId, 'Unit ID');
+    if (unitId && unitTypeId) throw fail(400, 'Choose a unit or a flat type, not both');
     if (unitTypeId && !(await one(`SELECT id FROM unit_types WHERE id = $1 AND project_id = $2`, [unitTypeId, p.id]))) throw fail(400, 'Selected flat type does not belong to this project');
-    if (kindRequested === 'floorplan' && !unitTypeId) throw fail(400, 'Select a flat type for its floor plan');
+    if (unitId && !(await one(`SELECT id FROM units WHERE id = $1 AND project_id = $2`, [unitId, p.id]))) throw fail(400, 'Selected unit does not belong to this project');
     const youtube = req.body.youtube ? validateYoutubeUrl(req.body.youtube) : null;
     if (!files.length && !youtube) throw fail(400, 'Choose media files or provide a YouTube URL');
     const title = req.body.title ? text(req.body.title, 'Media title', { optional: false, max: 160 }) : null;
@@ -382,11 +385,11 @@ r.post('/projects/:id/media', allow('admin'), upload.array('files', 20), verifyU
       for (const [i, f] of files.entries()) {
         const kind = kindRequested;
         const url = fileUrl(req, f);
-        mediaRows.push(await t.one(`INSERT INTO media (org_id, project_id, unit_type_id, kind, url, title) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-          [req.user.org, p.id, unitTypeId, kind, url, fileTitles[i]]));
+        mediaRows.push(await t.one(`INSERT INTO media (org_id, project_id, unit_type_id, unit_id, kind, url, title) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+          [req.user.org, p.id, unitTypeId, unitId, kind, url, fileTitles[i]]));
         if (kind === 'floorplan' && unitTypeId) await t.q(`UPDATE unit_types SET floorplan_url = $2 WHERE id = $1`, [unitTypeId, url]);
       }
-      if (youtube) mediaRows.push(await t.one(`INSERT INTO media (org_id, project_id, unit_type_id, kind, url, title) VALUES ($1,$2,$3,'youtube',$4,$5) RETURNING *`, [req.user.org, p.id, unitTypeId, youtube, title || 'Video']));
+      if (youtube) mediaRows.push(await t.one(`INSERT INTO media (org_id, project_id, unit_type_id, unit_id, kind, url, title) VALUES ($1,$2,$3,$4,'youtube',$5,$6) RETURNING *`, [req.user.org, p.id, unitTypeId, unitId, youtube, title || 'Video']));
       return mediaRows;
     });
   } catch (error) {

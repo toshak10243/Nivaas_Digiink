@@ -280,13 +280,15 @@ function Towers({ p, say, reload }) {
 function Media({ p, say, reload, save }) {
   const input = useRef(null);
   const [kind, setKind] = useState('image');
-  const [typeId, setTypeId] = useState(p.unit_types[0]?.id || '');
+  const [scope, setScope] = useState('project');
+  const [units] = useLoad(() => api.get('/api/units?project_id=' + p.id), [p.id]);
   const [busy, setBusy] = useState(false);
-  const visibleMedia = p.media.filter(m => typeId ? m.unit_type_id === typeId : !m.unit_type_id);
+  const visibleMedia = p.media.filter(m => scope === 'project' ? !m.unit_type_id && !m.unit_id : scope.startsWith('type:') ? m.unit_type_id === scope.slice(5) : m.unit_id === scope.slice(5));
   const upload = async files => {
     if (!files.length) return; setBusy(true);
-    if (kind === 'floorplan' && !typeId) { say('Select a flat type before uploading its floor plan'); setBusy(false); return; }
-    const fd = new FormData(); [...files].forEach(f => fd.append('files', f)); fd.append('kind', kind); if (typeId) fd.append('unit_type_id', typeId);
+    const fd = new FormData(); [...files].forEach(f => fd.append('files', f)); fd.append('kind', kind);
+    if (scope.startsWith('type:')) fd.append('unit_type_id', scope.slice(5));
+    if (scope.startsWith('unit:')) fd.append('unit_id', scope.slice(5));
     try { await api.post(`/api/projects/${p.id}/media`, fd); say(`${files.length} file(s) uploaded`); reload(); } catch (e) { say(e.message); }
     setBusy(false);
   };
@@ -295,11 +297,11 @@ function Media({ p, say, reload, save }) {
     <div className="card"><div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div className="uploadbar">
         <Seg value={kind} onChange={setKind} label="Upload as" options={[['image', 'Photos'], ['video', 'Videos'], ['floorplan', 'Floor plan'], ['brochure', 'Brochure PDF']]} />
-        <select className="select" style={{ width: 200 }} value={typeId} onChange={e => setTypeId(e.target.value)} aria-label="Media flat type">
-          <option value="">Project-wide media</option>{p.unit_types.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+        <select className="select" style={{ width: 220 }} value={scope} onChange={e => setScope(e.target.value)} aria-label="Media applies to">
+          <option value="project">Project-wide media</option>{p.unit_types.map(t => <option key={t.id} value={'type:' + t.id}>Type: {t.name}</option>)}{(units || []).map(u => <option key={u.id} value={'unit:' + u.id}>Flat: {u.unit_no}</option>)}
         </select>
-        <button className="btn sun" disabled={busy || (kind === 'floorplan' && !typeId)} onClick={() => input.current.click()}><Icon name="upload" />{busy ? 'Uploading…' : 'Upload'}</button>
-        <input ref={input} type="file" hidden multiple accept={kind === 'video' ? 'video/*' : kind === 'brochure' ? 'application/pdf' : 'image/*'} onChange={e => { upload(e.target.files); e.target.value = ''; }} />
+        <button className="btn sun" disabled={busy} onClick={() => input.current.click()}><Icon name="upload" />{busy ? 'Uploading…' : 'Upload'}</button>
+        <input ref={input} type="file" hidden multiple accept={kind === 'video' ? 'video/mp4' : kind === 'brochure' ? 'application/pdf' : 'image/jpeg,image/png'} onChange={e => { upload(e.target.files); e.target.value = ''; }} />
       </div>
       <div className="mediagrid">{visibleMedia.map(m => (
         <figure key={m.id} className="mitem">

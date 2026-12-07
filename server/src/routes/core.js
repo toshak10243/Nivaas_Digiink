@@ -2,7 +2,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
-import { one, many, q } from '../db.js';
+import { one, many, q, tx } from '../db.js';
 import { h, allow, fail } from '../lib/auth.js';
 import { settingsOf, merge, validateSettings } from '../settings.js';
 import { config } from '../config.js';
@@ -13,7 +13,7 @@ import { privateFileUrl } from './private-files.js';
 import { email as validEmail, phone as validPhone, text, number, oneOf, record, uuid, date as validDate } from '../lib/validate.js';
 
 const r = Router();
-const USER_COLS = 'id, role, name, email, phone, active, profile, last_login, must_change_password, created_at';
+const USER_COLS = 'id, role, team_id, name, email, phone, active, profile, last_login, must_change_password, created_at';
 
 function withPrivateAvatar(user, viewer) {
   if (!user) return user;
@@ -374,6 +374,31 @@ r.post('/notifications/read', h(async (req, res) => {
 }));
 
 // ---------- Team (admin) ----------
+r.get('/teams', allow('admin'), h(async (req, res) => {
+  res.json(await many(`SELECT t.id, t.role, t.name, t.created_at, count(u.id)::int AS member_count
+    FROM teams t LEFT JOIN users u ON u.team_id = t.id
+    WHERE t.org_id = $1 GROUP BY t.id ORDER BY t.role, t.name`, [req.user.org]));
+}));
+
+r.post('/teams', allow('admin'), h(async (req, res) => {
+  const { name, role } = req.body || {};
+  if (!['admin', 'sales', 'broker', 'maintenance'].includes(role)) throw fail(400, 'Pick a team role');
+  const cleanName = text(name, 'Team name', { optional: false, max: 160 });
+  const existing = await one(`SELECT id FROM teams WHERE org_id = $1 AND role = $2 AND lower(name) = lower($3)`, [req.user.org, role, cleanName]);
+  if (existing) throw fail(409, 'A team with this name already exists for this role');
+  const team = await one(`INSERT INTO teams (org_id, role, name, created_by) VALUES ($1,$2,$3,$4)
+    RETURNING id, role, name, created_at`, [req.user.org, role, cleanName, req.user.id]);
+  res.status(201).json({ ...team, member_count: 0 });
+}));
+
+r.get('/team/:id/history', allow('admin'), h(async (req, res) => {
+  uuid(req.params.id, 'Team member ID');
+  const member = await one(`SELECT id FROM users WHERE id = $1 AND org_id = $2`, [req.params.id, req.user.org]);
+  if (!member) throw fail(404, 'Team member not found');
+  res.json(await many(`SELECT id, field, old_value, new_value, changed_by_name, changed_at
+    FROM team_member_history WHERE org_id = $1 AND user_id = $2 ORDER BY changed_at DESC, id DESC`, [req.user.org, req.params.id]));
+}));
+
 r.get('/team', h(async (req, res) => {
   const role = req.query.role;
   if (role !== undefined && !['admin', 'sales', 'broker', 'maintenance', 'customer'].includes(role)) throw fail(400, 'Unknown team role');
@@ -389,8 +414,11 @@ r.get('/team', h(async (req, res) => {
 }));
 
 r.post('/team', allow('admin'), h(async (req, res) => {
-  const { role, name, email, phone, profile = {} } = req.body || {};
-  if (!['admin', 'sales', 'broker', 'maintenance', 'customer'].includes(role)) throw fail(400, 'Pick a role');
+  const { role, team_id, name, email, phone, profile = {} } = req.body || {};
+  if (!['admin', 'sales', 'broker', 'maintenance'].includes(role)) throw fail(400, 'Pick a staff role');
+  uuid(team_id, 'Team ID');
+  const team = await one(`SELECT id FROM teams WHERE id = $1 AND org_id = $2 AND role = $3`, [team_id, req.user.org, role]);
+  if (!team) throw fail(400, 'Choose a team for this person');
   const cleanName = text(name, 'Name', { optional: false, max: 160 });
   const cleanEmail = validEmail(email, 'Email', { optional: false });
   const cleanPhone = validPhone(phone, 'Phone');
@@ -399,28 +427,45 @@ r.post('/team', allow('admin'), h(async (req, res) => {
   if (duplicate) throw fail(409, 'An account with this email already exists in your company');
   const temp = req.body.password === undefined ? crypto.randomBytes(9).toString('base64url') : req.body.password;
   if (typeof temp !== 'string' || temp.length < 8 || temp.length > 1024) throw fail(400, 'Password must be 8 to 1024 characters');
-  const u = await one(`INSERT INTO users (org_id, role, name, email, phone, password_hash, profile, must_change_password) VALUES ($1,$2,$3,$4,$5,$6,$7,true) RETURNING ${USER_COLS}`,
-    [req.user.org, role, cleanName, cleanEmail, cleanPhone || null, await bcrypt.hash(temp, 10), defaultsFor(role, cleanProfile)]);
+  const u = await one(`INSERT INTO users (org_id, role, team_id, name, email, phone, password_hash, profile, must_change_password) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true) RETURNING ${USER_COLS}`,
+    [req.user.org, role, team_id, cleanName, cleanEmail, cleanPhone || null, await bcrypt.hash(temp, 10), defaultsFor(role, cleanProfile)]);
   res.json({ ...withPrivateAvatar(u, req.user), temp_password: temp });
 }));
 
 r.patch('/team/:id', allow('admin'), h(async (req, res) => {
-  const { name, email, phone, active, profile } = req.body || {};
+  const { name, email, phone, active, profile, team_id } = req.body || {};
   uuid(req.params.id, 'Team member ID');
-  if (Object.keys(req.body || {}).some(key => !['name', 'email', 'phone', 'active', 'profile'].includes(key))) throw fail(400, 'Unsupported team member field');
-  const cur = await one(`SELECT * FROM users WHERE id = $1 AND org_id = $2`, [req.params.id, req.user.org]);
-  if (!cur) throw fail(404, 'Not found');
+  if (Object.keys(req.body || {}).some(key => !['name', 'email', 'phone', 'active', 'profile', 'team_id'].includes(key))) throw fail(400, 'Unsupported team member field');
   const cleanName = name === undefined ? null : text(name, 'Name', { optional: false, max: 160 });
   const cleanEmail = email === undefined ? null : validEmail(email, 'Email', { optional: false });
   const cleanPhone = phone === undefined ? null : (validPhone(phone, 'Phone') || null);
-  if (cleanEmail) {
-    const duplicate = await one(`SELECT id FROM users WHERE org_id = $1 AND lower(email) = $2 AND id <> $3`, [req.user.org, cleanEmail, cur.id]);
-    if (duplicate) throw fail(409, 'An account with this email already exists in your company');
-  }
   if (active !== undefined && typeof active !== 'boolean') throw fail(400, 'Active must be true or false');
-  const safeProfile = profile === undefined ? cur.profile : merge(cur.profile, validateTeamProfile(cur.role, profile));
-  const u = await one(`UPDATE users SET name = COALESCE($2,name), email = COALESCE($3,email), phone = COALESCE($4,phone), active = COALESCE($5,active), profile = $6
-                       WHERE id = $1 RETURNING ${USER_COLS}`, [cur.id, cleanName, cleanEmail, cleanPhone, active, safeProfile]);
+  if (team_id !== undefined) uuid(team_id, 'Team ID');
+  const u = await tx(async t => {
+    const cur = await t.one(`SELECT * FROM users WHERE id = $1 AND org_id = $2 FOR UPDATE`, [req.params.id, req.user.org]);
+    if (!cur) throw fail(404, 'Not found');
+    if (team_id !== undefined) {
+      if (cur.role === 'customer') throw fail(400, 'Buyer accounts do not belong to staff teams');
+      const team = await t.one(`SELECT id FROM teams WHERE id = $1 AND org_id = $2 AND role = $3`, [team_id, req.user.org, cur.role]);
+      if (!team) throw fail(400, 'Choose a team matching this person’s role');
+    }
+    if (cleanEmail) {
+      const duplicate = await t.one(`SELECT id FROM users WHERE org_id = $1 AND lower(email) = $2 AND id <> $3`, [req.user.org, cleanEmail, cur.id]);
+      if (duplicate) throw fail(409, 'An account with this email already exists in your company');
+    }
+    const safeProfile = profile === undefined ? cur.profile : merge(cur.profile, validateTeamProfile(cur.role, profile));
+    const updated = await t.one(`UPDATE users SET name = COALESCE($2,name), email = COALESCE($3,email), phone = COALESCE($4,phone), active = COALESCE($5,active), profile = $6, team_id = COALESCE($7,team_id)
+      WHERE id = $1 RETURNING ${USER_COLS}`, [cur.id, cleanName, cleanEmail, cleanPhone, active, safeProfile, team_id ?? null]);
+    for (const field of ['salary', 'incentive', 'commission', 'target_units']) {
+      const oldValue = cur.profile?.[field] ?? null;
+      const newValue = safeProfile?.[field] ?? null;
+      if (JSON.stringify(oldValue) === JSON.stringify(newValue)) continue;
+      await t.q(`INSERT INTO team_member_history (org_id, user_id, field, old_value, new_value, changed_by, changed_by_name)
+        VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7)`,
+        [req.user.org, cur.id, field, JSON.stringify(oldValue), JSON.stringify(newValue), req.user.id, req.user.name]);
+    }
+    return updated;
+  });
   res.json(withPrivateAvatar(u, req.user));
 }));
 

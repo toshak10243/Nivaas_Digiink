@@ -60,8 +60,9 @@ r.post('/setup', rateLimit({ windowMs: 60 * 60_000, limit: 5, key: req => `setup
       if (await t.one(`SELECT 1 FROM orgs LIMIT 1`)) throw fail(403, 'Setup is already done. Ask your admin for an account.');
     }
     const org = await t.one(`INSERT INTO orgs (name, phone, email) VALUES ($1,$2,$3) RETURNING *`, [companyClean, phoneClean || null, emailClean]);
-    return t.one(`INSERT INTO users (org_id, role, name, email, phone, password_hash) VALUES ($1,'admin',$2,$3,$4,$5) RETURNING *`,
-      [org.id, nameClean || companyClean, emailClean, phoneClean || null, passwordHash]);
+    const team = await t.one(`INSERT INTO teams (org_id, role, name) VALUES ($1,'admin','Admin Team') RETURNING id`, [org.id]);
+    return t.one(`INSERT INTO users (org_id, role, team_id, name, email, phone, password_hash) VALUES ($1,'admin',$2,$3,$4,$5,$6) RETURNING *`,
+      [org.id, team.id, nameClean || companyClean, emailClean, phoneClean || null, passwordHash]);
   });
   res.json({ token: sign(u), refreshToken: signRefresh(u), expiresIn: config.jwtExpiresIn, user: { id: u.id, name: u.name, role: u.role, email: u.email } });
 }));

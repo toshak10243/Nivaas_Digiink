@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
-import { Icon, Avatar, Pill, Drawer, Modal, Seg, Field, useLoad, Loading, Empty } from '../components/ui.jsx';
+import { Icon, Pill, Drawer, Modal, Seg, Field, useLoad, Loading, Empty } from '../components/ui.jsx';
 import { STAGES, stageLabel, SOURCES, ago, dateTime, phone, money, whatsappLink } from '../lib/format.js';
 import { ShareModal } from './Inventory.jsx';
 import { prioritizeLead } from '../../../shared/lead-priority.js';
@@ -8,7 +8,6 @@ import LeadImportModal from '../components/LeadImportModal.jsx';
 
 export default function Leads({ me, say, go, params }) {
   const role = me.user.role;
-  const [view, setView] = useState('board');
   const [q, setQ] = useState('');
   const [temp, setTemp] = useState('all');
   const [followFilter, setFollowFilter] = useState('all');
@@ -119,7 +118,6 @@ export default function Leads({ me, say, go, params }) {
 
       <div className="invbar">
         <button type="button" className={'btn sm' + (myDay ? ' active' : '')} aria-pressed={myDay} onClick={() => setMyDay(value => !value)}>My day</button>
-        <Seg value={view} onChange={setView} label="View" options={[['board', 'Board'], ['list', 'List']]} />
         <Seg value={temp} onChange={setTemp} label="Temperature" options={[['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['cold', 'Cold']]} />
         <Seg value={followFilter} onChange={setFollowFilter} label="Follow-ups" options={[['all', 'All'], ['today', 'Today'], ['overdue', 'Overdue'], ['upcoming', 'Future']]} />
         <Seg value={priority} onChange={setPriority} label="Priority" options={[['all', 'All'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]} />
@@ -146,7 +144,7 @@ export default function Leads({ me, say, go, params }) {
         }}>Clear assignment filters</button>}
       </div>}
 
-      {view === 'list' && selected.size > 0 && <div className="bulk-actions-toolbar" role="region" aria-label="Bulk lead actions">
+      {selected.size > 0 && <div className="bulk-actions-toolbar" role="region" aria-label="Bulk lead actions">
         <div className="bulk-left"><span className="bulk-badge">{selected.size} selected</span><span className="bulk-hint">Choose an action, then confirm it.</span><button className="linkbtn" onClick={() => { clearSelection(); setPendingBulkAction(null); }}>Clear selection</button></div>
         <div className="bulk-actions">
           {role === 'admin' && <label className="bulk-action-item"><span className="sr">Assign selected leads</span><select className="select" value={pendingBulkAction?.type === 'assign' ? pendingBulkAction.value : ''} onChange={e => setPendingBulkAction({ type: 'assign', value: e.target.value })} disabled={busyBulk} aria-label="Choose an assignee"><option value="" disabled>Assign to…</option>{sellers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
@@ -158,19 +156,7 @@ export default function Leads({ me, say, go, params }) {
       </div>}
 
       {leadError ? <Empty icon="funnel" title="Could not load leads">{leadError} <button className="btn sm" onClick={reload}>Retry</button></Empty>
-        : !leads ? <Loading /> : shown.length === 0 ? <Empty icon="funnel" title="No matching leads" /> : view === 'board' ? (
-        <div className="board">
-          {STAGES.map(([k, l]) => {
-            const col = shown.filter(x => x.stage === k);
-            return (
-              <div key={k} className={'bcol ' + k}>
-                <div className="bcol-h"><b>{l}</b><span className="num">{col.length}</span></div>
-                <div className="bcol-b">{col.map(x => <LeadCard key={x.id} l={x} onOpen={() => go('leads/' + x.id)} showOwner={role === 'admin'} />)}</div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
+        : !leads ? <Loading /> : shown.length === 0 ? <Empty icon="funnel" title="No matching leads" /> : (
         <div className="card tablewrap"><table>
           <thead><tr><th className="lead-select-cell"><input className="crm-checkbox" type="checkbox" checked={isAllSelected} ref={el => { if (el) el.indeterminate = selected.size > 0 && !isAllSelected; }} onChange={toggleSelectAll} aria-label="Select all visible leads" /></th><th>Name</th><th>Phone</th><th>Stage</th><th>Interest</th><th>Priority</th><th>Next action</th><th>Budget</th><th>Source</th>{role === 'admin' && <th>Owner</th>}<th>Next visit</th><th>Updated</th></tr></thead>
           <tbody>{shown.map(l => (
@@ -187,33 +173,6 @@ export default function Leads({ me, say, go, params }) {
       {importing && <LeadImportModal onClose={() => setImporting(false)} onDone={message => { setImporting(false); say(message); reload(); }} />}
       {bulkModal === 'delete' && <Modal title={`Delete ${selected.size} leads?`} onClose={() => !busyBulk && setBulkModal(null)} footer={<><button className="btn" disabled={busyBulk} onClick={() => setBulkModal(null)}>Cancel</button><button className="btn danger-btn" disabled={busyBulk} onClick={handleBulkDelete}>{busyBulk ? 'Deleting…' : 'Delete leads'}</button></>}><p>This permanently deletes the selected lead records. This action cannot be undone.</p></Modal>}
     </div>
-  );
-}
-
-function LeadCard({ l, onOpen, showOwner }) {
-  const isOverdue = l.followup_at && new Date(l.followup_at) < new Date();
-  const isToday = l.followup_at && !isOverdue && new Date(l.followup_at).toDateString() === new Date().toDateString();
-
-  return (
-    <button className="lcard" onClick={onOpen}>
-      <div className="lc-top"><span className={'tdot ' + l.temperature} title={l.temperature} /><b>{l.name || phone(l.phone)}</b><span className="time">{ago(l.updated_at)}</span></div>
-      <div className="lc-mid">{[l.config_pref, l.budget].filter(Boolean).join(' · ') || 'Requirement not known yet'}</div>
-      {l.priority_level !== 'closed' && <div className="lc-smart-row"><span className={`lead-priority ${l.priority_level}`} title={(l.priority_reasons || []).join(' · ')}>{l.priority_level} priority · {l.priority_score}</span><span className="lc-next-action">Next: {l.recommended_action}</span></div>}
-      {l.unit_no && <div className="lc-unit"><Icon name="grid" />{l.unit_no}</div>}
-      {l.followup_at && (
-        <div style={{ margin: '4px 0' }}>
-          <span className={`followup-tag ${isOverdue ? 'overdue' : isToday ? 'today' : 'upcoming'}`}>
-            <Icon name="clock" style={{ width: 11, height: 11 }} />
-            {isOverdue ? `Overdue: ${dateTime(l.followup_at)}` : isToday ? `Today: ${dateTime(l.followup_at)}` : dateTime(l.followup_at)}
-          </span>
-        </div>
-      )}
-      <div className="lc-foot">
-        <span className={'src ' + l.source}>{SOURCES[l.source] || l.source}</span>
-        {l.next_visit && <span className="lc-visit"><Icon name="calendar" />{dateTime(l.next_visit)}</span>}
-        {showOwner && (l.assigned_name ? <span className="lc-owner" title={l.assigned_name}><Avatar name={l.assigned_name} size="sm" /></span> : <span className="pill hot">Unassigned</span>)}
-      </div>
-    </button>
   );
 }
 
@@ -282,6 +241,7 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
     const s = await api.post('/api/share', { project_id: l.project_id || projects[0]?.id, unit_id: unit?.id, lead_id: l.id });
     setShare({
       url: s.url,
+      shareId: s.id,
       title: unit ? `Flat ${unit.unit_no} · ${proj?.name || 'Project'}` : (proj?.name || 'Project'),
       lead: l,
       unit,

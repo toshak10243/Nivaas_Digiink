@@ -193,6 +193,57 @@ export async function runMigrations(db = pool) {
     ALTER TABLE ticket_files ADD COLUMN IF NOT EXISTS comment_id uuid REFERENCES ticket_comments(id) ON DELETE CASCADE;
     CREATE INDEX IF NOT EXISTS ticket_files_comment ON ticket_files(comment_id);
   `);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS teams (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      role text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance')),
+      name text NOT NULL CHECK (length(trim(name)) > 0),
+      created_by uuid,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (org_id, role, name),
+      UNIQUE (id, org_id, role)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS teams_org_role_name_ci ON teams(org_id, role, lower(name));
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS team_id uuid;
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_team_match') THEN
+        ALTER TABLE users ADD CONSTRAINT users_team_match FOREIGN KEY (team_id, org_id, role) REFERENCES teams(id, org_id, role);
+      END IF;
+    END $$;
+    CREATE INDEX IF NOT EXISTS users_team ON users(team_id);
+    INSERT INTO teams (org_id, role, name)
+      SELECT DISTINCT u.org_id, u.role, 'Existing ' || initcap(u.role) || ' Team'
+      FROM users u WHERE u.role IN ('admin','sales','broker','maintenance') AND u.team_id IS NULL
+      ON CONFLICT (org_id, role, name) DO NOTHING;
+    UPDATE users u SET team_id = t.id FROM teams t
+      WHERE u.team_id IS NULL AND u.org_id = t.org_id AND u.role = t.role
+        AND t.name = 'Existing ' || initcap(u.role) || ' Team';
+    CREATE TABLE IF NOT EXISTS team_member_history (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      field text NOT NULL CHECK (field IN ('salary','incentive','commission','target_units')),
+      old_value jsonb NOT NULL,
+      new_value jsonb NOT NULL,
+      changed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      changed_by_name text NOT NULL,
+      changed_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS team_member_history_user_date ON team_member_history(user_id, changed_at DESC);
+    CREATE OR REPLACE FUNCTION prevent_team_history_changes() RETURNS trigger AS $$
+    BEGIN
+      RAISE EXCEPTION 'Team member history is read-only';
+    END;
+    $$ LANGUAGE plpgsql;
+    DROP TRIGGER IF EXISTS team_member_history_immutable ON team_member_history;
+    CREATE TRIGGER team_member_history_immutable BEFORE UPDATE OR DELETE ON team_member_history
+      FOR EACH ROW EXECUTE FUNCTION prevent_team_history_changes();
+  `);
+  await db.query(`
+    ALTER TABLE media ADD COLUMN IF NOT EXISTS unit_id uuid REFERENCES units(id) ON DELETE CASCADE;
+    CREATE INDEX IF NOT EXISTS media_unit ON media(unit_id) WHERE unit_id IS NOT NULL;
+  `);
   await privatizeLegacyUploads(db);
   console.log('✓ Database migrations applied');
 }

@@ -24,6 +24,10 @@ export function installWorkflowProviders(record) {
         record({ channel: 'whatsapp', sender: target.pathname.split('/').at(-2), payload, id });
         return Response.json({ messages: [{ id }] });
       }
+      if (target.pathname.endsWith('/media')) {
+        record({ channel: 'whatsapp_media_upload', sender: target.pathname.split('/').at(-2) });
+        return Response.json({ id: 'media.workflow-' + randomUUID() });
+      }
     }
     if (target.hostname === 'generativelanguage.googleapis.com') {
       const prompt = JSON.parse(options.body).contents[0].parts[0].text;
