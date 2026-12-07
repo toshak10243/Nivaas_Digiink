@@ -149,8 +149,8 @@ export default function Inventory({ me, say, go, params = [] }) {
 function UnitDrawer({ unit: u, project, me, say, go, reload, reloadProject, onShare, onOpenEmi, onOpenCostSheet }) {
   const role = me.user.role;
   const type = project.unit_types.find(t => t.id === u.unit_type_id);
-  const unitMedia = (project.media || []).filter(m => m.unit_type_id === u.unit_type_id && ['image', 'video', 'floorplan'].includes(m.kind));
-  const floorplan = unitMedia.find(m => m.kind === 'floorplan')?.url || type?.floorplan_url;
+  const unitMedia = (project.media || []).filter(m => (m.unit_id === u.id || (!m.unit_id && m.unit_type_id === u.unit_type_id)) && ['image', 'video', 'floorplan'].includes(m.kind));
+  const floorplan = unitMedia.find(m => m.kind === 'floorplan' && m.unit_id === u.id)?.url || unitMedia.find(m => m.kind === 'floorplan')?.url || type?.floorplan_url;
   const flatGallery = unitMedia.filter(m => m.kind === 'image' || m.kind === 'video');
   const cs = costSheet(project, type, u);
   const [book, setBook] = useState(false);
@@ -179,7 +179,7 @@ function UnitDrawer({ unit: u, project, me, say, go, reload, reloadProject, onSh
         <Pill s={u.status} />
       </header>
       <div className="inventory-detail-content">
-      {role === 'admin' && type && <FlatMediaUploader projectId={project.id} type={type} say={say} onUploaded={() => { reloadProject(); reload(); }} />}
+      {role === 'admin' && type && <FlatMediaUploader projectId={project.id} type={type} unit={u} say={say} onUploaded={() => { reloadProject(); reload(); }} />}
       {floorplan ? <img className="fpimg" src={api.media(floorplan)} alt={`${type.name} floor plan`} /> : <div className="inventory-no-floorplan"><Icon name="image" /><span>No floor plan available</span></div>}
       <div className="specs">
         <div><span>Carpet</span><b>{sqft(u.carpet_sqft)}</b></div><div><span>Built-up</span><b>{sqft(u.builtup_sqft)}</b></div>
@@ -229,12 +229,13 @@ function UnitDrawer({ unit: u, project, me, say, go, reload, reloadProject, onSh
   );
 }
 
-function FlatMediaUploader({ projectId, type, say, onUploaded }) {
+function FlatMediaUploader({ projectId, type, unit, say, onUploaded }) {
   const inputs = useRef({});
   const [busyKind, setBusyKind] = useState('');
+  const [scope, setScope] = useState('unit');
   const options = [
-    { kind: 'image', label: 'Photos', accept: 'image/*' },
-    { kind: 'video', label: 'Videos', accept: 'video/*' },
+    { kind: 'image', label: 'Photos', accept: 'image/jpeg,image/png' },
+    { kind: 'video', label: 'Videos', accept: 'video/mp4' },
     { kind: 'floorplan', label: 'Layout', accept: 'image/*' },
   ];
   const upload = async (kind, files) => {
@@ -243,22 +244,23 @@ function FlatMediaUploader({ projectId, type, say, onUploaded }) {
     const form = new FormData();
     [...files].forEach(file => form.append('files', file));
     form.append('kind', kind);
-    form.append('unit_type_id', type.id);
+    form.append(scope === 'unit' ? 'unit_id' : 'unit_type_id', scope === 'unit' ? unit.id : type.id);
     try {
       await api.post(`/api/projects/${projectId}/media`, form);
-      say(`${type.name} ${kind === 'floorplan' ? 'layout' : kind === 'video' ? 'videos' : 'photos'} uploaded`);
+      say(`${scope === 'unit' ? unit.unit_no : type.name} ${kind === 'floorplan' ? 'layout' : kind === 'video' ? 'videos' : 'photos'} uploaded`);
       onUploaded();
     } catch (error) { say(error.message); }
     finally { setBusyKind(''); }
   };
   return <div className="inventory-flat-uploader">
-    <b>Media for {type.name}</b>
+    <b>Upload flat media</b>
+    <select className="select" aria-label="Media applies to" value={scope} onChange={e => setScope(e.target.value)}><option value="unit">Only flat {unit.unit_no}</option><option value="type">All {type.name} flats</option></select>
     <div>{options.map(option => <React.Fragment key={option.kind}>
       <input ref={node => { inputs.current[option.kind] = node; }} type="file" accept={option.accept} multiple hidden onChange={event => { upload(option.kind, event.target.files); event.target.value = ''; }} />
       <button className="btn sm" disabled={!!busyKind} onClick={() => inputs.current[option.kind]?.click()}>
         <Icon name="upload" />{busyKind === option.kind ? 'Uploading…' : `Add ${option.label.toLowerCase()}`}
       </button>
-    </React.Fragment>)}</div>
+    </React.Fragment>)}</div><span className="hint">JPG/PNG photos and MP4 videos can also be sent directly in WhatsApp.</span>
   </div>;
 }
 

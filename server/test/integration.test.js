@@ -390,8 +390,11 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   });
   assert.equal(reusedQuoteBooking.response.status, 409);
 
+  const teamCreated = await api('/api/teams', { token: tokens.admin, method: 'POST', body: { role: 'sales', name: 'Sales Team A' } });
+  assert.equal(teamCreated.response.status, 201, JSON.stringify(teamCreated.data));
+  const teamId = teamCreated.data.id;
   const duplicateMember = await api('/api/team', {
-    token: tokens.admin, method: 'POST', body: { role: 'sales', name: 'Duplicate Sales', email: fixtures.users.salesOne.email, password: 'AnotherPass123' },
+    token: tokens.admin, method: 'POST', body: { role: 'sales', team_id: teamId, name: 'Duplicate Sales', email: fixtures.users.salesOne.email, password: 'AnotherPass123' },
   });
   assert.equal(duplicateMember.response.status, 409);
   const beforeDuplicateUpdate = await fixturePool.query('SELECT email FROM users WHERE id = $1', [fixtures.users.salesTwo.id]);
@@ -400,6 +403,43 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   });
   assert.equal(duplicateEmailUpdate.response.status, 409);
   assert.deepEqual((await fixturePool.query('SELECT email FROM users WHERE id = $1', [fixtures.users.salesTwo.id])).rows[0], beforeDuplicateUpdate.rows[0]);
+
+  assert.equal((await api('/api/teams', { token: tokens.admin })).data.some(team => team.id === teamId), true);
+  assert.equal((await api('/api/teams', { token: tokens.salesOne })).response.status, 403);
+  assert.equal((await api('/api/teams', { token: tokens.salesOne, method: 'POST', body: { role: 'sales', name: 'Unauthorized' } })).response.status, 403);
+  const withoutTeam = await api('/api/team', { token: tokens.admin, method: 'POST', body: { role: 'sales', name: 'No Team', email: 'no-team@example.test' } });
+  assert.equal(withoutTeam.response.status, 400, 'staff cannot be created without a team');
+  const wrongTeam = await api('/api/team', { token: tokens.admin, method: 'POST', body: { role: 'broker', team_id: teamId, name: 'Wrong Team', email: 'wrong-team@example.test' } });
+  assert.equal(wrongTeam.response.status, 400, 'team role must match the member role');
+  const newMember = await api('/api/team', { token: tokens.admin, method: 'POST', body: { role: 'sales', team_id: teamId, name: 'Team Member', email: 'team-member@example.test' } });
+  assert.equal(newMember.response.status, 200, JSON.stringify(newMember.data));
+  assert.equal(newMember.data.team_id, teamId);
+  const change = await api(`/api/team/${newMember.data.id}`, { token: tokens.admin, method: 'PATCH', body: { profile: { salary: 30000, target_units: 4, incentive: { type: 'percent', value: 0.5 } } } });
+  assert.equal(change.response.status, 200, JSON.stringify(change.data));
+  const history = await api(`/api/team/${newMember.data.id}/history`, { token: tokens.admin });
+  assert.deepEqual(new Set(history.data.map(entry => entry.field)), new Set(['salary', 'target_units', 'incentive']));
+  assert.equal(history.data.find(entry => entry.field === 'salary').old_value, 25000);
+  assert.equal(history.data.find(entry => entry.field === 'salary').new_value, 30000);
+  assert.equal(history.data.every(entry => entry.changed_by_name === fixtures.users.admin.name), true);
+  assert.equal((await api(`/api/team/${newMember.data.id}/history`, { token: tokens.salesOne })).response.status, 403);
+  const noChange = await api(`/api/team/${newMember.data.id}`, { token: tokens.admin, method: 'PATCH', body: { profile: { salary: 30000 } } });
+  assert.equal(noChange.response.status, 200);
+  assert.equal((await api(`/api/team/${newMember.data.id}/history`, { token: tokens.admin })).data.length, 3);
+  await assert.rejects(fixturePool.query('DELETE FROM team_member_history WHERE user_id = $1', [newMember.data.id]), /read-only/);
+  await assert.rejects(fixturePool.query('UPDATE team_member_history SET changed_by_name = $2 WHERE user_id = $1', [newMember.data.id, 'Other']), /read-only/);
+  await api(`/api/team/${newMember.data.id}`, { token: tokens.admin, method: 'PATCH', body: { active: false } });
+
+  const brokerTeam = await api('/api/teams', { token: tokens.admin, method: 'POST', body: { role: 'broker', name: 'Jaipur Broker Team' } });
+  assert.equal(brokerTeam.response.status, 201, JSON.stringify(brokerTeam.data));
+  const newBroker = await api('/api/team', { token: tokens.admin, method: 'POST', body: { role: 'broker', team_id: brokerTeam.data.id, name: 'Broker Member', email: 'broker-member@example.test' } });
+  assert.equal(newBroker.response.status, 200, JSON.stringify(newBroker.data));
+  const brokerChange = await api(`/api/team/${newBroker.data.id}`, { token: tokens.admin, method: 'PATCH', body: { profile: { commission: { type: 'flat', value: 50000 } } } });
+  assert.equal(brokerChange.response.status, 200, JSON.stringify(brokerChange.data));
+  const brokerHistory = (await api(`/api/team/${newBroker.data.id}/history`, { token: tokens.admin })).data;
+  assert.equal(brokerHistory.length, 1);
+  assert.deepEqual(brokerHistory[0].old_value, { type: 'percent', value: 2 });
+  assert.deepEqual(brokerHistory[0].new_value, { type: 'flat', value: 50000 });
+  await api(`/api/team/${newBroker.data.id}`, { token: tokens.admin, method: 'PATCH', body: { active: false } });
 
   const forbiddenProjects = await api('/api/projects', { token: tokens.customerOne });
   assert.equal(forbiddenProjects.response.status, 403);
@@ -799,6 +839,83 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   const validMediaUpload = await api(`/api/projects/${fixtures.project.id}/media`, { token: tokens.admin, method: 'POST', body: validMedia });
   assert.equal(validMediaUpload.response.status, 200, JSON.stringify(validMediaUpload.data));
   assert.equal(validMediaUpload.data[0].kind, 'image');
+  const unitMedia = new FormData();
+  unitMedia.append('kind', 'image');
+  unitMedia.append('unit_id', fixtures.units['T-102']);
+  unitMedia.append('files', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])], { type: 'image/png' }), 'unit.png');
+  const uploadedUnitMedia = await api(`/api/projects/${fixtures.project.id}/media`, { token: tokens.admin, method: 'POST', body: unitMedia });
+  assert.equal(uploadedUnitMedia.response.status, 200, JSON.stringify(uploadedUnitMedia.data));
+  assert.equal(uploadedUnitMedia.data[0].unit_id, fixtures.units['T-102']);
+  const unitPlan = new FormData();
+  unitPlan.append('kind', 'floorplan');
+  unitPlan.append('unit_id', fixtures.units['T-102']);
+  unitPlan.append('files', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])], { type: 'image/png' }), 'unit-plan.png');
+  const uploadedPlan = await api(`/api/projects/${fixtures.project.id}/media`, { token: tokens.admin, method: 'POST', body: unitPlan });
+  assert.equal(uploadedPlan.response.status, 200, JSON.stringify(uploadedPlan.data));
+  assert.equal(uploadedPlan.data[0].unit_id, fixtures.units['T-102']);
+  const projectPlan = new FormData();
+  projectPlan.append('kind', 'floorplan');
+  projectPlan.append('files', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])], { type: 'image/png' }), 'site-plan.png');
+  const uploadedProjectPlan = await api(`/api/projects/${fixtures.project.id}/media`, { token: tokens.admin, method: 'POST', body: projectPlan });
+  assert.equal(uploadedProjectPlan.response.status, 200, JSON.stringify(uploadedProjectPlan.data));
+  assert.equal(uploadedProjectPlan.data[0].unit_id, null);
+  assert.equal(uploadedProjectPlan.data[0].unit_type_id, null);
+  const unauthorizedMedia = new FormData();
+  unauthorizedMedia.append('kind', 'image');
+  unauthorizedMedia.append('unit_id', fixtures.units['T-102']);
+  unauthorizedMedia.append('files', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])], { type: 'image/png' }), 'no-access.png');
+  assert.equal((await api(`/api/projects/${fixtures.project.id}/media`, { token: tokens.salesOne, method: 'POST', body: unauthorizedMedia })).response.status, 403);
+  const badUnitMedia = new FormData();
+  badUnitMedia.append('kind', 'image');
+  badUnitMedia.append('unit_id', '00000000-0000-0000-0000-000000000001');
+  badUnitMedia.append('files', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])], { type: 'image/png' }), 'wrong.png');
+  assert.equal((await api(`/api/projects/${fixtures.project.id}/media`, { token: tokens.admin, method: 'POST', body: badUnitMedia })).response.status, 400);
+
+  const trackedUnitLink = await api('/api/share', { token: tokens.salesOne, method: 'POST', body: { project_id: fixtures.project.id, unit_id: fixtures.units['T-102'], lead_id: fixtures.leads.salesOne } });
+  assert.equal(trackedUnitLink.response.status, 200);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token: tokens.salesOne, method: 'POST', body: {} })).response.status, 409, 'media send requires a connected client chat');
+  const trackedPage = await api(`/p/${trackedUnitLink.data.token}`);
+  assert.equal(trackedPage.response.status, 200);
+  assert.ok(trackedPage.data.media.some(m => m.unit_id === fixtures.units['T-102']));
+  assert.ok((await fixturePool.query(`SELECT 1 FROM lead_events WHERE lead_id=$1 AND kind='share_view' AND body LIKE 'Client viewed T-102 link%'`, [fixtures.leads.salesOne])).rowCount);
+  assert.equal((await api(`/p/${trackedUnitLink.data.token}?preview=1`)).response.status, 200);
+  assert.equal((await fixturePool.query(`SELECT count(*)::int AS total FROM lead_events WHERE lead_id=$1 AND kind='share_view'`, [fixtures.leads.salesOne])).rows[0].total, 1, 'sender preview must not count as a client view');
+  await api(`/p/${trackedUnitLink.data.token}`);
+  assert.equal((await fixturePool.query(`SELECT count(*)::int AS total FROM lead_events WHERE lead_id=$1 AND kind='share_view'`, [fixtures.leads.salesOne])).rows[0].total, 2, 'each open adds a lead history entry');
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token: tokens.salesTwo, method: 'POST', body: {} })).response.status, 404);
+  const number = (await fixturePool.query(`INSERT INTO wa_numbers (org_id,user_id,phone_number_id,access_token) VALUES ($1,$2,'share-test-number','mock-token') RETURNING id`,
+    [fixtures.org.id, fixtures.users.salesOne.id])).rows[0];
+  const shareChat = (await fixturePool.query(`INSERT INTO chats (org_id,lead_id,wa_number_id,agent_id,last_customer_at) VALUES ($1,$2,$3,$4,now()) RETURNING id`,
+    [fixtures.org.id, fixtures.leads.salesOne, number.id, fixtures.users.salesOne.id])).rows[0];
+  await fixturePool.query(`INSERT INTO media (org_id,project_id,unit_id,kind,url,title) VALUES ($1,$2,$3,'video','https://media.integration.test/tour.mp4','Flat tour')`,
+    [fixtures.org.id, fixtures.project.id, fixtures.units['T-102']]);
+  await fixturePool.query(`INSERT INTO media (org_id,project_id,unit_id,kind,url,title) VALUES ($1,$2,$3,'image','https://media.integration.test/other-flat.jpg','Other flat')`,
+    [fixtures.org.id, fixtures.project.id, fixtures.units['T-103']]);
+  await fixturePool.query(`UPDATE projects SET cover_url='https://media.integration.test/cover.jpg' WHERE id=$1`, [fixtures.project.id]);
+  const deliveredShare = await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token: tokens.salesOne, method: 'POST', body: { message: 'Your flat details' } });
+  assert.equal(deliveredShare.response.status, 200, JSON.stringify(deliveredShare.data));
+  assert.equal(deliveredShare.data.link_sent, true);
+  assert.equal(deliveredShare.data.media.filter(m => m.sent).length, 4, 'cover, type photo, unit photo and unit video are sent as WhatsApp media');
+  const trackedProjectLink = await api('/api/share', { token: tokens.salesOne, method: 'POST', body: { project_id: fixtures.project.id, lead_id: fixtures.leads.salesOne } });
+  const projectDelivery = await api(`/api/share/${trackedProjectLink.data.id}/send-whatsapp`, { token: tokens.salesOne, method: 'POST', body: {} });
+  assert.equal(projectDelivery.response.status, 200, JSON.stringify(projectDelivery.data));
+  assert.equal(projectDelivery.data.media.filter(m => m.sent).length, 5, 'project share includes the cover and visuals from every flat');
+  await fixturePool.query(`INSERT INTO media (org_id,project_id,unit_id,kind,url,title) VALUES ($1,$2,$3,'image','/uploads/missing.webp','Unsupported photo')`,
+    [fixtures.org.id, fixtures.project.id, fixtures.units['T-102']]);
+  const partialDelivery = await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token: tokens.salesOne, method: 'POST', body: {} });
+  assert.equal(partialDelivery.response.status, 200);
+  assert.equal(partialDelivery.data.link_sent, true);
+  assert.equal(partialDelivery.data.media.filter(m => !m.sent).length, 1, 'a failed photo is reported without hiding successfully sent media');
+  assert.ok((await fixturePool.query(`SELECT 1 FROM chat_messages WHERE chat_id=$1 AND delivery_status='failed' AND body LIKE '%Unsupported photo%'`, [shareChat.id])).rowCount);
+  await fixturePool.query(`UPDATE leads SET whatsapp_consent='opted_out' WHERE id=$1`, [fixtures.leads.salesOne]);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token: tokens.salesOne, method: 'POST', body: {} })).response.status, 409);
+  await fixturePool.query(`UPDATE leads SET whatsapp_consent='unknown' WHERE id=$1`, [fixtures.leads.salesOne]);
+  await fixturePool.query(`UPDATE chats SET last_customer_at=now()-interval '25 hours' WHERE id=$1`, [shareChat.id]);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token: tokens.salesOne, method: 'POST', body: {} })).response.status, 409);
+  const sentBodies = (await fixturePool.query(`SELECT body FROM chat_messages WHERE chat_id=$1 AND sender='agent' ORDER BY created_at`, [shareChat.id])).rows.map(row => row.body);
+  assert.ok(sentBodies.some(body => body.includes(`/s/${trackedUnitLink.data.token}`)), 'tracked link is included in the sent chat message');
+  await fixturePool.query('DELETE FROM chats WHERE id=$1', [shareChat.id]);
+  await fixturePool.query('DELETE FROM wa_numbers WHERE id=$1', [number.id]);
 
   const brokerProjectKit = await api('/api/share', {
     token: tokens.brokerOne, method: 'POST', body: { project_id: fixtures.project.id },

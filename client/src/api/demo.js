@@ -22,6 +22,9 @@ const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entrie
 org.settings = merge(DEF, S.org.settings);
 
 const users = S.users.map(u => ({ ...u, active: true, created_at: S.ago(200), last_login: S.ago(0.1) }));
+const teams = ['admin', 'sales', 'broker', 'maintenance'].map(role => ({ id: nid('team'), role, name: `Existing ${role[0].toUpperCase() + role.slice(1)} Team`, created_at: now() }));
+users.forEach(user => { user.team_id = teams.find(team => team.role === user.role)?.id || null; });
+const teamMemberHistory = [];
 const U = id => users.find(u => u.id === id);
 const media = f => `/uploads/sample/${f}`;
 const projects = [], types = [], towers = [], units = [], mediaRows = [], updates = [];
@@ -256,6 +259,9 @@ on('GET', '/api/notifications', () => clone(notifications.filter(x => x.user_id 
 on('POST', '/api/notifications/read', () => { notifications.forEach(x => { if (x.user_id === me.id) x.read = true; }); return null; });
 
 // team
+on('GET', '/api/teams', () => { need('admin'); return clone(teams.map(team => ({ ...team, member_count: users.filter(user => user.team_id === team.id).length }))); });
+on('POST', '/api/teams', (_, body) => { need('admin'); if (!['admin', 'sales', 'broker', 'maintenance'].includes(body.role) || !body.name?.trim()) throw err(400, 'Choose a team role and name'); if (teams.some(team => team.role === body.role && team.name.toLowerCase() === body.name.trim().toLowerCase())) throw err(409, 'A team with this name already exists for this role'); const team = { id: nid('team'), role: body.role, name: body.name.trim(), created_at: now() }; teams.push(team); return { ...clone(team), member_count: 0 }; });
+on('GET', '/api/team/:id/history', params => { need('admin'); if (!U(params.id)) throw err(404, 'Team member not found'); return clone(teamMemberHistory.filter(entry => entry.user_id === params.id).sort((a, b) => b.changed_at.localeCompare(a.changed_at))); });
 on('GET', '/api/team', q => {
   if (me.role !== 'admin' && q.role !== 'sales') throw err(403, 'Admins only');
   return clone(users.filter(u => !q.role || u.role === q.role).map(u => ({ ...u, whatsapp: waNumbers.find(w => w.user_id === u.id)?.display || null,
@@ -264,13 +270,15 @@ on('GET', '/api/team', q => {
 });
 on('POST', '/api/team', (_, b) => {
   need('admin');
+  if (!['admin', 'sales', 'broker', 'maintenance'].includes(b.role)) throw err(400, 'Pick a staff role');
+  if (!teams.some(team => team.id === b.team_id && team.role === b.role)) throw err(400, 'Choose a team for this person');
   if (!b.name || !b.email) throw err(400, 'Name and email are required');
   if (users.some(u => u.email.toLowerCase() === b.email.toLowerCase())) throw err(409, 'This email is already registered');
   const defaults = b.role === 'sales' ? { salary: 25000, incentive: { type: 'percent', value: 0.25 }, target_units: 2, availability: 'available', ai_twin: { mode: 'away', reply_after_min: 5 } } : b.role === 'broker' ? { commission: { type: 'percent', value: 2 }, firm: '' } : {};
-  const u = { id: nid('u'), role: b.role, name: b.name, email: b.email, phone: b.phone || '', profile: { ...defaults, ...(b.profile || {}) }, active: true, created_at: now() };
+  const u = { id: nid('u'), role: b.role, team_id: b.team_id, name: b.name, email: b.email, phone: b.phone || '', profile: { ...defaults, ...(b.profile || {}) }, active: true, created_at: now() };
   users.push(u); return { ...clone(u), temp_password: 'Nv' + Math.random().toString(36).slice(2, 8) };
 });
-on('PATCH', '/api/team/:id', (p, b) => { need('admin'); const u = U(p.id); if (!u) throw err(404, 'Not found'); Object.assign(u, { name: b.name ?? u.name, email: b.email ?? u.email, phone: b.phone ?? u.phone, active: b.active ?? u.active, profile: merge(u.profile, b.profile || {}) }); return clone(u); });
+on('PATCH', '/api/team/:id', (p, b) => { need('admin'); const u = U(p.id); if (!u) throw err(404, 'Not found'); if (b.team_id && !teams.some(team => team.id === b.team_id && team.role === u.role)) throw err(400, 'Choose a team matching this person’s role'); const nextProfile = merge(u.profile, b.profile || {}); for (const field of ['salary', 'incentive', 'commission', 'target_units']) { const oldValue = u.profile?.[field] ?? null; const newValue = nextProfile?.[field] ?? null; if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) teamMemberHistory.push({ id: nid('history'), user_id: u.id, field, old_value: oldValue, new_value: newValue, changed_by_name: me.name, changed_at: now() }); } Object.assign(u, { team_id: b.team_id ?? u.team_id, name: b.name ?? u.name, email: b.email ?? u.email, phone: b.phone ?? u.phone, active: b.active ?? u.active, profile: nextProfile }); return clone(u); });
 on('POST', '/api/team/:id/reset-password', () => { need('admin'); return { temp_password: 'Nv' + Math.random().toString(36).slice(2, 8) }; });
 on('PUT', '/api/org', (_, b) => { need('admin'); Object.assign(org, { name: b.name ?? org.name, phone: b.phone ?? org.phone, email: b.email ?? org.email, address: b.address ?? org.address, rera_promoter: b.rera_promoter ?? org.rera_promoter, settings: merge(org.settings, b.settings || {}) }); return clone(org); });
 on('GET', '/api/integrations', () => { need('admin'); return { leadsathi: { webhook_url: `https://nivaas.yourdomain.com/bridge/leadsathi/${org.id}?secret=${org.bridge_secret}` }, whatsapp: { webhook_url: 'https://nivaas.yourdomain.com/webhooks/whatsapp', verify_token: 'nivaas-verify-123', webhook_enabled: false, numbers: waNumbers.map(w => ({ ...w, agent: U(w.user_id)?.name || null })) } }; });
@@ -300,7 +308,7 @@ on('POST', '/api/projects/:id/towers', (p, b) => {
   }
   return tw;
 });
-on('POST', '/api/projects/:id/media', (p, b) => { need('admin'); const out = []; for (const f of b.getAll ? b.getAll('files') : []) { const m = { id: nid('m'), project_id: p.id, kind: f.type.startsWith('video') ? 'video' : f.type === 'application/pdf' ? 'brochure' : (b.get('kind') === 'floorplan' ? 'floorplan' : 'image'), url: URL.createObjectURL(f), title: b.get('title') || f.name.replace(/\.[^.]+$/, ''), sort: 99 }; mediaRows.push(m); out.push(m); } return out; });
+on('POST', '/api/projects/:id/media', (p, b) => { need('admin'); const out = []; for (const f of b.getAll ? b.getAll('files') : []) { const m = { id: nid('m'), project_id: p.id, unit_type_id: b.get('unit_type_id') || null, unit_id: b.get('unit_id') || null, kind: f.type.startsWith('video') ? 'video' : f.type === 'application/pdf' ? 'brochure' : (b.get('kind') === 'floorplan' ? 'floorplan' : 'image'), url: URL.createObjectURL(f), title: b.get('title') || f.name.replace(/\.[^.]+$/, ''), sort: 99 }; mediaRows.push(m); out.push(m); } return out; });
 on('DELETE', '/api/media/:id', p => { const i = mediaRows.findIndex(m => m.id === p.id); if (i >= 0) mediaRows.splice(i, 1); return null; });
 on('POST', '/api/projects/:id/updates', (p, b) => {
   need('admin', 'sales');
@@ -531,6 +539,20 @@ on('POST', '/api/share', (_, b) => {
   return { ...clone(s), url: `${location.origin}${location.pathname}#/s/${s.token}` };
 });
 on('GET', '/api/share', () => clone(shares.filter(s => me.role === 'admin' || s.created_by === me.id).map(s => ({ ...s, project_name: P(s.project_id).name, unit_no: UN(s.unit_id)?.unit_no, lead_name: leads.find(l => l.id === s.lead_id)?.name }))));
+on('POST', '/api/share/:id/send-whatsapp', (p, b) => {
+  const s = shares.find(x => x.id === p.id && x.lead_id);
+  if (!s) throw err(404, 'Choose a lead and create a tracked link first');
+  const lead = leads.find(l => l.id === s.lead_id);
+  const chat = chats.find(c => c.lead_id === s.lead_id);
+  if (lead?.whatsapp_consent === 'opted_out') throw err(409, 'This client opted out of WhatsApp messages');
+  if (!chat?.last_customer_at || Date.now() - new Date(chat.last_customer_at) > 24 * 3600e3) throw err(409, 'The client must message this WhatsApp number within the last 24 hours before photos and videos can be sent');
+  const scope = UN(s.unit_id)?.unit_type_id;
+  const items = mediaRows.filter(m => m.project_id === s.project_id && ['image', 'video'].includes(m.kind) && (!s.unit_id || m.unit_id === s.unit_id || (!m.unit_id && (!m.unit_type_id || m.unit_type_id === scope))));
+  chatMsgs.push({ id: nid('cm'), chat_id: chat.id, sender: 'agent', body: b.message, created_at: now() });
+  for (const m of items) chatMsgs.push({ id: nid('cm'), chat_id: chat.id, sender: 'agent', body: `${m.kind}: ${m.title}`, created_at: now() });
+  log(s.lead_id, me.id, 'share', `Sent ${UN(s.unit_id)?.unit_no || P(s.project_id).name} link on WhatsApp with ${items.length} media file(s)`);
+  return { link_sent: true, media: items.map(m => ({ kind: m.kind, title: m.title, sent: true })) };
+});
 
 // chats
 on('GET', '/api/chats', () => { need('admin', 'sales'); return clone(chats.filter(c => me.role === 'admin' || c.agent_id === me.id).map(c => { const l = leads.find(x => x.id === c.lead_id); const ms = chatMsgs.filter(m => m.chat_id === c.id); const last = ms.at(-1);
@@ -759,9 +781,10 @@ on('POST', '/auth/password', (_, b) => { if ((b.next || '').length < 8) throw er
 // public page
 on('GET', '/p/:token', p => {
   const s = shares.find(x => x.token === p.token); if (!s) throw err(404, 'This link has expired or is not valid');
-  s.views++; s.last_viewed = now();
+  if (p.preview !== '1') { s.views++; s.last_viewed = now(); }
   const pr = P(s.project_id), ts = types.filter(t => t.project_id === pr.id), sender = U(s.created_by);
-  if (s.views === 1 || Math.random() < 0.3) notify(s.created_by, 'share_view', `${leads.find(l => l.id === s.lead_id)?.name || 'Someone'} opened your ${UN(s.unit_id)?.unit_no || pr.name} link`, s.lead_id ? `/leads/${s.lead_id}` : '/share');
+  if (p.preview !== '1' && s.lead_id) log(s.lead_id, null, 'share_view', `Client viewed ${UN(s.unit_id)?.unit_no || pr.name} link`);
+  if (p.preview !== '1' && s.views === 1) notify(s.created_by, 'share_view', `${leads.find(l => l.id === s.lead_id)?.name || 'Someone'} opened your ${UN(s.unit_id)?.unit_no || pr.name} link`, s.lead_id ? `/leads/${s.lead_id}` : '/share');
   return clone({ org: { name: org.name, phone: org.phone, address: org.address, rera_promoter: org.rera_promoter }, project: pr, unit_types: ts, media: mediaRows.filter(m => m.project_id === pr.id).sort((a, b) => a.sort - b.sort),
     units: units.filter(u => u.project_id === pr.id).map(u => ({ id: u.id, unit_no: u.unit_no, floor: u.floor, facing: u.facing, status: u.status === 'available' ? 'available' : 'unavailable', unit_type_id: u.unit_type_id, tower: towers.find(t => t.id === u.tower_id)?.name, plc_pct: u.plc_pct, cost: priceOf(u) })),
     unit_id: s.unit_id, agent: { name: sender.name, role: sender.role, firm: sender.profile.firm || null, phone: waNumbers.find(w => w.user_id === sender.id)?.display || sender.phone }, emi: org.settings.emi });

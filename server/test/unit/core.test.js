@@ -4,6 +4,22 @@ import { createHmac } from 'node:crypto';
 import { date, futureDate, futureDateTime, number, oneOf, text, email, phone, record, uuid, unitAreas, projectCharges } from '../../src/lib/validate.js';
 import { costSheet, emi, scheduleFor } from '../../src/lib/pricing.js';
 import { validateSettings } from '../../src/settings.js';
+import { galleryForShare } from '../../../client/src/lib/share-media.js';
+
+test('public project and flat galleries keep the right visual scope', () => {
+  const media = [
+    { kind: 'image', url: 'project' },
+    { kind: 'video', url: 'type-a', unit_type_id: 'a' },
+    { kind: 'floorplan', url: 'unit-one', unit_id: 'one' },
+    { kind: 'image', url: 'unit-two', unit_id: 'two' },
+    { kind: 'brochure', url: 'brochure' },
+  ];
+  const units = [{ id: 'one', unit_type_id: 'a' }, { id: 'two', unit_type_id: 'b' }];
+  assert.deepEqual(galleryForShare(media, null, units).map(item => item.url), ['project', 'type-a', 'unit-one', 'unit-two']);
+  assert.deepEqual(galleryForShare(media, 'one', units).map(item => item.url), ['project', 'type-a', 'unit-one']);
+  assert.deepEqual(galleryForShare(media, 'two', units).map(item => item.url), ['project', 'unit-two']);
+  assert.deepEqual(galleryForShare([], 'one', units, { name: 'Example', cover_url: 'cover' }, [{ id: 'a', name: '2 BHK', floorplan_url: 'plan' }]).map(item => item.url), ['cover', 'plan']);
+});
 
 test('number validates required values, ranges, and integer constraints', () => {
   assert.equal(number('10', 'Amount', { min: 1, max: 10, optional: false }), 10);

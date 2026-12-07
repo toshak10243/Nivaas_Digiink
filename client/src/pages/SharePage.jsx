@@ -4,11 +4,12 @@ import { api } from '../api/index.js';
 import { Icon, Logo, Loading } from '../components/ui.jsx';
 import { inr, money, sqft, phone } from '../lib/format.js';
 import { emi } from '../lib/pricing.js';
+import { galleryForShare } from '../lib/share-media.js';
 
 export default function SharePage({ token, say }) {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
-  useEffect(() => { api.get('/p/' + token).then(setD).catch(e => setError(e.message)); }, [token]);
+  useEffect(() => { api.get('/p/' + token + (new URLSearchParams(location.search).get('preview') === '1' ? '?preview=1' : '')).then(setD).catch(e => setError(e.message)); }, [token]);
   if (error) return <div className="sp-error"><Logo /><h2>{error}</h2><p className="muted">Ask your advisor to send a fresh link.</p></div>;
   if (!d) return <div className="boot"><Loading /></div>;
   return <Share d={d} token={token} say={say} />;
@@ -22,13 +23,9 @@ function Share({ d, token, say }) {
   const unit = d.units.find(u => u.id === unitId) || null;
   const [typeId, setTypeId] = useState(startUnit?.unit_type_id || types[0]?.id);
   const type = types.find(t => t.id === (unit?.unit_type_id || typeId));
-  const gallery = useMemo(() => {
-    const g = d.media.filter(m => ['image', 'video', 'youtube'].includes(m.kind));
-    const plan = d.media.find(m => m.kind === 'floorplan' && m.unit_type_id === type?.id);
-    return plan ? [g[0], plan, ...g.slice(1)].filter(Boolean) : g;
-  }, [d.media, type?.id]);
+  const gallery = useMemo(() => galleryForShare(d.media, d.unit_id, d.units, p, types), [d.media, d.unit_id, d.units, p, types]);
   const [shot, setShot] = useState(0);
-  useEffect(() => { setShot(0); }, [type?.id]);
+  useEffect(() => { setShot(0); }, [type?.id, unitId]);
   const cost = unit?.cost || d.units.find(u => u.unit_type_id === type?.id && u.status === 'available')?.cost || d.units.find(u => u.unit_type_id === type?.id)?.cost;
   const avail = d.units.filter(u => u.unit_type_id === type?.id && u.status === 'available');
   const cur = gallery[shot];
@@ -68,9 +65,14 @@ function Share({ d, token, say }) {
             <p className="sp-loc"><Icon name="pin" />{p.location}, {p.city}{p.map_url && <> · <a href={p.map_url} target="_blank" rel="noreferrer">Open map</a></>}</p>
           </div>
 
-          {unit && unit.status !== 'available' && <div className="note">Flat {unit.unit_no} has just been booked. Here are similar homes that are still available.</div>}
+          {unit && unit.status !== 'available' && <div className="note">Flat {unit.unit_no} is currently unavailable. Ask your advisor about similar homes.</div>}
+          {d.unit_id && type && <section><h2 className="sp-h">Flat details</h2><div className="sp-specs">
+            <div><span>Carpet</span><b>{sqft(type.carpet_sqft)}</b></div><div><span>Built-up</span><b>{sqft(type.builtup_sqft)}</b></div>
+            <div><span>Super built-up</span><b>{sqft(type.super_sqft)}</b></div><div><span>Floor</span><b>{unit?.floor ?? '—'}</b></div>
+            <div><span>Facing</span><b>{unit?.facing || '—'}</b></div><div><span>Layout</span><b>{type.name}</b></div>
+          </div></section>}
 
-          <section>
+          {!d.unit_id && <section>
             <h2 className="sp-h">Choose a home</h2>
             <div className="sp-types">{types.map(t => (
               <button key={t.id} aria-pressed={t.id === type?.id} onClick={() => { setTypeId(t.id); if (unit && unit.unit_type_id !== t.id) setUnitId(null); }}>
@@ -81,10 +83,15 @@ function Share({ d, token, say }) {
             <div className="sp-units">{avail.length === 0 ? <span className="muted">All {type?.name} homes are booked. Ask your advisor about upcoming releases.</span> : avail.map(u => (
               <button key={u.id} aria-pressed={u.id === unitId} onClick={() => setUnitId(u.id)}><b>{u.unit_no}</b><span>Floor {u.floor}{u.facing ? ` · ${u.facing}` : ''}</span><span className="num">{money(u.cost.total)}</span></button>
             ))}</div>
-          </section>
+          </section>}
 
           {p.description && <section><h2 className="sp-h">About the project</h2><p className="sp-text">{p.description}</p>
             {p.highlights?.length > 0 && <ul className="sp-hl">{p.highlights.map(h => <li key={h}><Icon name="check" />{h}</li>)}</ul>}</section>}
+          {(p.brochure_url || d.media.some(m => m.kind === 'brochure')) && <section><h2 className="sp-h">Brochures</h2><div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {[...(p.brochure_url ? [{ url: p.brochure_url, title: 'Project brochure' }] : []), ...d.media.filter(m => m.kind === 'brochure' && (!d.unit_id || !m.unit_id && !m.unit_type_id || m.unit_id === d.unit_id || m.unit_type_id === type?.id))].map((m, i) =>
+              <a key={m.url + i} className="btn" href={api.media(m.url)} target="_blank" rel="noreferrer"><Icon name="file" />{m.title || 'Brochure'}</a>)}
+          </div></section>}
+          {!d.unit_id && <section><h2 className="sp-h">Available flats</h2><div className="sp-units">{d.units.filter(u => u.status === 'available').map(u => <button key={u.id} onClick={() => { setUnitId(u.id); setTypeId(u.unit_type_id); }}><b>{u.unit_no}</b><span>{u.tower ? `${u.tower} · ` : ''}Floor {u.floor}</span><span className="num">{money(u.cost?.total)}</span></button>)}</div></section>}
           {p.amenities?.length > 0 && <section><h2 className="sp-h">Amenities</h2><div className="sp-amen">{p.amenities.map(a => <span key={a}>{a}</span>)}</div></section>}
           {p.payment_plan?.length > 0 && <section><h2 className="sp-h">Payment plan</h2>
             <div className="sp-plan">{p.payment_plan.map((m, i) => <div key={i}><span className="num">{m.pct}%</span><span>{m.milestone}</span>{cost && <b className="num">{money(cost.total * m.pct / 100)}</b>}</div>)}</div></section>}

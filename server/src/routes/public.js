@@ -27,8 +27,9 @@ r.get('/p/:token', h(async (req, res) => {
   const org = await one(`SELECT name, logo_url, phone, address, rera_promoter, settings FROM orgs WHERE id = $1`, [link.org_id]);
   const p = await one(`SELECT id, name, tagline, description, location, city, map_url, rera_no, status, possession, rate_sqft, charges, payment_plan, amenities, highlights, cover_url, brochure_url
                        FROM projects WHERE id = $1`, [link.project_id]);
+  if (!p) throw fail(404, 'Project not found');
   const types = await many(`SELECT * FROM unit_types WHERE project_id = $1 ORDER BY bhk, super_sqft`, [p.id]);
-  const media = await many(`SELECT kind, url, title, unit_type_id FROM media WHERE project_id = $1 ORDER BY sort, created_at`, [p.id]);
+  const media = await many(`SELECT kind, url, title, unit_type_id, unit_id FROM media WHERE project_id = $1 ORDER BY sort, created_at`, [p.id]);
   const units = await many(`SELECT u.id, u.unit_no, u.floor, u.facing, u.status, u.plc_pct, u.price_override, u.unit_type_id, tw.name AS tower FROM units u LEFT JOIN towers tw ON tw.id = u.tower_id
                             WHERE u.project_id = $1 ORDER BY tw.name, u.floor, u.unit_no`, [p.id]);
   const byType = Object.fromEntries(types.map(t => [t.id, t]));
@@ -36,12 +37,14 @@ r.get('/p/:token', h(async (req, res) => {
     cost: byType[u.unit_type_id] ? costSheet(p, byType[u.unit_type_id], u) : null }));
   const sender = await one(`SELECT u.name, u.role, u.phone, u.profile->>'firm' AS firm, w.display AS whatsapp FROM users u LEFT JOIN wa_numbers w ON w.user_id = u.id WHERE u.id = $1`, [link.created_by]);
 
-  await q(`UPDATE share_links SET views = views + 1, last_viewed = now() WHERE id = $1`, [link.id]);
-  if (link.views === 0 || !link.last_viewed || Date.now() - new Date(link.last_viewed) > 30 * 60 * 1000) {
+  if (req.query.preview !== '1') {
+    await q(`UPDATE share_links SET views = views + 1, last_viewed = now() WHERE id = $1`, [link.id]);
     const unit = link.unit_id ? units.find(u => u.id === link.unit_id)?.unit_no : null;
-    const lead = link.lead_id ? await one(`SELECT name FROM leads WHERE id = $1`, [link.lead_id]) : null;
-    await notify(link.org_id, link.created_by, 'share_view', `${lead?.name || 'Someone'} opened your ${unit || p.name} link`, link.lead_id ? `/leads/${link.lead_id}` : '/share');
-    if (link.lead_id) await logLead(link.lead_id, null, 'share_view', `Opened the ${unit || p.name} link`);
+    if (link.lead_id) await logLead(link.lead_id, null, 'share_view', `Client viewed ${unit || p.name} link`);
+    if (link.views === 0 || !link.last_viewed || Date.now() - new Date(link.last_viewed) > 30 * 60 * 1000) {
+      const lead = link.lead_id ? await one(`SELECT name FROM leads WHERE id = $1`, [link.lead_id]) : null;
+      await notify(link.org_id, link.created_by, 'share_view', `${lead?.name || 'Someone'} opened your ${unit || p.name} link`, link.lead_id ? `/leads/${link.lead_id}` : '/share');
+    }
   }
   res.json({
     org: { name: org.name, logo_url: org.logo_url, phone: org.phone, address: org.address, rera_promoter: org.rera_promoter },

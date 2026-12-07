@@ -17,6 +17,18 @@ CREATE TABLE IF NOT EXISTS orgs (
 );
 
 -- Everyone who logs in. role decides what they see.
+CREATE TABLE IF NOT EXISTS teams (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  role text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance')),
+  name text NOT NULL CHECK (length(trim(name)) > 0),
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, role, name),
+  UNIQUE (id, org_id, role)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS teams_org_role_name_ci ON teams(org_id, role, lower(name));
+
 --   admin       builder owner / office
 --   sales       in-house sales agent (salary + incentive, has an AI twin)
 --   broker      channel partner (commission)
@@ -26,6 +38,7 @@ CREATE TABLE IF NOT EXISTS users (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id        uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   role          text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance','customer')),
+  team_id       uuid,
   name          text NOT NULL,
   email         text NOT NULL,
   phone         text,
@@ -43,6 +56,28 @@ CREATE TABLE IF NOT EXISTS users (
   UNIQUE (org_id, email)
 );
 CREATE INDEX IF NOT EXISTS users_org_role ON users(org_id, role);
+
+CREATE TABLE IF NOT EXISTS team_member_history (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  field text NOT NULL CHECK (field IN ('salary','incentive','commission','target_units')),
+  old_value jsonb NOT NULL,
+  new_value jsonb NOT NULL,
+  changed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  changed_by_name text NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS team_member_history_user_date ON team_member_history(user_id, changed_at DESC);
+
+CREATE OR REPLACE FUNCTION prevent_team_history_changes() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Team member history is read-only';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS team_member_history_immutable ON team_member_history;
+CREATE TRIGGER team_member_history_immutable BEFORE UPDATE OR DELETE ON team_member_history
+  FOR EACH ROW EXECUTE FUNCTION prevent_team_history_changes();
 
 CREATE TABLE IF NOT EXISTS projects (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -113,6 +148,7 @@ CREATE TABLE IF NOT EXISTS media (
   org_id       uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   project_id   uuid REFERENCES projects(id) ON DELETE CASCADE,
   unit_type_id uuid REFERENCES unit_types(id) ON DELETE CASCADE,
+  unit_id      uuid REFERENCES units(id) ON DELETE CASCADE,
   kind         text NOT NULL CHECK (kind IN ('image','video','floorplan','brochure','youtube')),
   url          text NOT NULL,
   title        text,

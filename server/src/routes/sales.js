@@ -554,8 +554,60 @@ r.post('/share', allow('admin', 'sales', 'broker'), h(async (req, res) => {
     [req.user.id, p.id, unit_id || null, lead_id || null]);
   const link = existing || await one(`INSERT INTO share_links (org_id, created_by, project_id, unit_id, lead_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
     [req.user.org, req.user.id, p.id, unit_id || null, lead_id || null]);
-  if (lead_id && !existing) await logLead(lead_id, req.user.id, 'share', 'Shared a project link');
+  if (lead_id && !existing) await logLead(lead_id, req.user.id, 'share', `Created a ${unit_id ? 'unit' : 'project'} link`);
   res.json({ ...link, url: `${workspacePublicUrl()}/s/${link.token}` });
+}));
+// A connected WhatsApp chat is needed to send actual media. Free-form messages
+// are permitted only while the customer service window is open.
+r.post('/share/:id/send-whatsapp', allow('admin', 'sales', 'broker'), h(async (req, res) => {
+  uuid(req.params.id, 'Share link ID');
+  const link = await one(`SELECT s.*, p.name AS project_name, p.cover_url, u.unit_no, u.unit_type_id FROM share_links s
+    JOIN projects p ON p.id = s.project_id LEFT JOIN units u ON u.id = s.unit_id
+    WHERE s.id = $1 AND s.org_id = $2 AND ($3 = 'admin' OR s.created_by = $4)`,
+  [req.params.id, req.user.org, req.user.role, req.user.id]);
+  if (!link || !link.lead_id) throw fail(404, 'Choose a lead and create a tracked link first');
+  const lead = await leadFor(req.user, link.lead_id);
+  if (lead.whatsapp_consent === 'opted_out') throw fail(409, 'This client opted out of WhatsApp messages');
+  const chat = await one(`SELECT c.*, w.phone_number_id, w.access_token FROM chats c
+    JOIN wa_numbers w ON w.id = c.wa_number_id
+    WHERE c.org_id = $1 AND c.lead_id = $2 AND w.org_id = $1
+    ORDER BY (c.last_customer_at >= now() - interval '24 hours') DESC NULLS LAST,
+      (c.agent_id = $3) DESC, c.last_customer_at DESC NULLS LAST LIMIT 1`,
+  [req.user.org, lead.id, req.user.id]);
+  if (!chat?.phone_number_id || !chat.access_token) throw fail(409, 'Connect a WhatsApp Business number and start a client chat before sending media');
+  if (!chat.last_customer_at || Date.now() - new Date(chat.last_customer_at) > 24 * 3600e3) throw fail(409, 'The client must message this WhatsApp number within the last 24 hours before photos and videos can be sent');
+  const url = `${workspacePublicUrl()}/s/${link.token}`;
+  const cleanMessage = text(req.body?.message || `View ${link.unit_no ? `flat ${link.unit_no}` : link.project_name}: ${url}`, 'Message', { optional: false, max: 4000 });
+  const message = cleanMessage.includes(url) ? cleanMessage : `${cleanMessage}\n${url}`;
+  const to = meta.normPhone(lead.phone);
+  let sent;
+  try { sent = await meta.sendText(chat, to, message); }
+  catch (error) { throw fail(502, `WhatsApp could not send the link: ${error.message}`); }
+  await q(`INSERT INTO chat_messages (chat_id,sender,body,ext_id,delivery_status,status_updated_at) VALUES ($1,'agent',$2,$3,'accepted',now())`,
+    [chat.id, message, sent?.messages?.[0]?.id || null]);
+  const media = await many(`SELECT kind,url,title FROM media WHERE project_id = $1 AND org_id = $2
+    AND kind IN ('image','video') AND (unit_id = $3 OR (unit_id IS NULL AND (unit_type_id IS NULL OR unit_type_id = $4)))
+    ORDER BY sort,created_at`, [link.project_id, req.user.org, link.unit_id || null, link.unit_type_id || null]);
+  // A project link includes media from every flat and type, as on the public page.
+  const items = link.unit_id ? media : await many(`SELECT kind,url,title FROM media WHERE project_id = $1 AND org_id = $2
+    AND kind IN ('image','video') ORDER BY sort,created_at`, [link.project_id, req.user.org]);
+  if (link.cover_url && !items.some(item => item.url === link.cover_url)) items.unshift({ kind: 'image', url: link.cover_url, title: link.project_name });
+  const results = [];
+  for (const item of items) {
+    try {
+      const result = item.kind === 'image' ? await meta.sendImage(chat, to, item.url, item.title || '') : await meta.sendVideo(chat, to, item.url, item.title || '');
+      await q(`INSERT INTO chat_messages (chat_id,sender,body,ext_id,delivery_status,status_updated_at) VALUES ($1,'agent',$2,$3,'accepted',now())`,
+        [chat.id, `${item.kind}: ${item.title || item.url}`, result?.messages?.[0]?.id || null]);
+      results.push({ kind: item.kind, title: item.title, sent: true });
+    } catch (error) {
+      await q(`INSERT INTO chat_messages (chat_id,sender,body,delivery_status,delivery_error,status_updated_at) VALUES ($1,'agent',$2,'failed',$3,now())`,
+        [chat.id, `${item.kind}: ${item.title || item.url}`, String(error.message).slice(0, 1000)]);
+      results.push({ kind: item.kind, title: item.title, sent: false, error: error.message });
+    }
+  }
+  await q(`UPDATE chats SET last_agent_at = now(), pending_ai_at = NULL WHERE id = $1`, [chat.id]);
+  await logLead(lead.id, req.user.id, 'share', `Sent ${link.unit_no ? `flat ${link.unit_no}` : link.project_name} link on WhatsApp with ${results.filter(x => x.sent).length} media file(s)`);
+  res.json({ link_sent: true, media: results });
 }));
 r.get('/share', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   res.json(await many(`SELECT s.*, p.name AS project_name, u.unit_no, l.name AS lead_name FROM share_links s JOIN projects p ON p.id = s.project_id

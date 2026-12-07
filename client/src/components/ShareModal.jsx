@@ -1,10 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { api } from '../api/index.js';
 import { Icon, Modal, copyText } from './ui.jsx';
 import { inr, money, sqft } from '../lib/format.js';
 import { emi } from '../lib/pricing.js';
 
 export default function ShareModal({
-  url,
+  url: initialUrl,
+  shareId,
   title,
   text,
   unit,
@@ -15,6 +17,31 @@ export default function ShareModal({
   say,
   onClose,
 }) {
+  const [link, setLink] = useState({ id: shareId, url: initialUrl });
+  const [leads, setLeads] = useState([]);
+  const [selectedLead, setSelectedLead] = useState(lead || null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [sendBusy, setSendBusy] = useState(false);
+  const [sendResult, setSendResult] = useState(null);
+  const url = link.url;
+  useEffect(() => {
+    if (!project?.id) return;
+    api.get('/api/leads').then(rows => setLeads(rows.filter(row => row.stage !== 'lost' && (!row.project_id || row.project_id === project.id)))).catch(() => {});
+  }, [project?.id]);
+  const chooseLead = async id => {
+    if (!id) { setSelectedLead(null); setLink({ id: shareId, url: initialUrl }); setSendResult(null); return; }
+    const next = leads.find(row => row.id === id);
+    if (!next) return;
+    setLinkBusy(true);
+    try {
+      const tracked = await api.post('/api/share', { project_id: project.id, unit_id: unit?.id || null, lead_id: id });
+      setSelectedLead(next);
+      setLink({ id: tracked.id, url: tracked.url });
+      setTargetPhone(hideDirectNumber ? '' : String(next.phone || '').replace(/\D/g, '').replace(/^91/, '').replace(/^0+/, ''));
+      setSendResult(null);
+    } catch (error) { say(error.message); }
+    setLinkBusy(false);
+  };
   const initialPhone = hideDirectNumber ? '' : String(clientPhone || lead?.phone || '').replace(/\D/g, '').replace(/^91/, '').replace(/^0+/, '');
   const [targetPhone, setTargetPhone] = useState(initialPhone);
   
@@ -34,7 +61,7 @@ export default function ShareModal({
 
   // Real-time formatted WhatsApp message
   const fullMessage = useMemo(() => {
-    const greetingName = lead?.name ? ` ${lead.name.split(' ')[0]}` : '';
+    const greetingName = selectedLead?.name ? ` ${selectedLead.name.split(' ')[0]}` : '';
     const lines = [];
 
     lines.push(`Namaste${greetingName}! 🙏`);
@@ -79,7 +106,20 @@ export default function ShareModal({
     lines.push('Feel free to call or reply on WhatsApp for a site visit!');
 
     return lines.join('\n');
-  }, [lead?.name, title, includeSpecs, unit, bhk, carpet, superSqft, includePrice, price, includeEmi, estEmi, project?.from_price, customNote, includeMediaNote, url]);
+  }, [selectedLead?.name, title, includeSpecs, unit, bhk, carpet, superSqft, includePrice, price, includeEmi, estEmi, project?.from_price, customNote, includeMediaNote, url]);
+
+  const sendConnected = async () => {
+    if (!selectedLead || !link.id) return;
+    setSendBusy(true);
+    try {
+      const result = await api.post(`/api/share/${link.id}/send-whatsapp`, { message: fullMessage });
+      setSendResult(result);
+      const sent = result.media.filter(item => item.sent).length;
+      const failed = result.media.length - sent;
+      say(`Link sent on WhatsApp. ${sent} media file(s) sent${failed ? `; ${failed} failed` : ''}.`);
+    } catch (error) { say(error.message); }
+    setSendBusy(false);
+  };
 
   // Actions
   const openWhatsApp = phoneNum => {
@@ -115,7 +155,7 @@ export default function ShareModal({
       footer={
         <div style={{ display: 'flex', gap: 8, width: '100%', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <a className="btn" href={url} target="_blank" rel="noreferrer">
+            <a className="btn" href={`${url}${url.includes('?') ? '&' : '?'}preview=1`} target="_blank" rel="noreferrer">
               <Icon name="eye" />Preview Page
             </a>
             <button className="btn" type="button" onClick={() => copyText(fullMessage, say)}>
@@ -128,12 +168,20 @@ export default function ShareModal({
             )}
           </div>
           <button className="btn wa-btn" type="button" onClick={() => openWhatsApp(targetPhone)}>
-            <Icon name="wa" />Share on WhatsApp
+            <Icon name="wa" />Open WhatsApp with link
           </button>
         </div>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {project?.id && <div className="field"><label htmlFor="share-lead">Client for view tracking</label>
+          <select id="share-lead" className="select" value={selectedLead?.id || ''} disabled={linkBusy} onChange={event => chooseLead(event.target.value)}>
+            <option value="">No client selected</option>{leads.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+          </select><span className="hint">Select a lead to record when this link is opened.</span>
+          {selectedLead && <button type="button" className="btn wa-btn" disabled={sendBusy || linkBusy} onClick={sendConnected}><Icon name="wa" />{sendBusy ? 'Sending…' : 'Send link + photos and videos via connected WhatsApp'}</button>}
+          {sendResult && <span className="hint">Link sent. Media: {sendResult.media.filter(item => item.sent).length} sent, {sendResult.media.filter(item => !item.sent).length} failed.{sendResult.media.some(item => !item.sent) && <span> {sendResult.media.filter(item => !item.sent).map(item => `${item.title || item.kind}: ${item.error}`).join('; ')}</span>}</span>}
+          {selectedLead && <span className="hint">Direct media requires a connected WhatsApp Business chat and a client message within the last 24 hours.</span>}
+        </div>}
         {/* Direct Send to Number Box */}
         {!hideDirectNumber && <div className="card" style={{ background: 'var(--panel-2)', boxShadow: 'none' }}>
           <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
