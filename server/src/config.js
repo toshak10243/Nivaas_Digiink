@@ -59,6 +59,7 @@ export const config = {
   port,
   publicUrl,
   jwtSecret,
+  financeDataKey: process.env.FINANCE_DATA_KEY || (production ? '' : `${jwtSecret}:local-finance-only`),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || process.env.JWT_ACCESS_EXPIRY || '30d',
   jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || process.env.JWT_REFRESH_EXPIRY || '30d',
   databaseUrl,
@@ -89,5 +90,8 @@ export const config = {
     templateLang: process.env.WA_TEMPLATE_LANG || 'hi',
     visitReminderTemplate: process.env.WA_VISIT_REMINDER_TEMPLATE || '',
     visitReminderTemplateLang: process.env.WA_VISIT_REMINDER_TEMPLATE_LANG || process.env.WA_TEMPLATE_LANG || 'hi',
+    emiReminderTemplate: process.env.WA_EMI_REMINDER_TEMPLATE || '',
+    emiOverdueTemplate: process.env.WA_EMI_OVERDUE_TEMPLATE || '',
+    emiTemplateLang: process.env.WA_EMI_TEMPLATE_LANG || process.env.WA_TEMPLATE_LANG || 'hi',
   },
 };

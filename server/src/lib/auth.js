@@ -26,10 +26,10 @@ export function requireAuth(req, res, next) {
   if (!claims?.uid || !claims?.org || claims.type === 'refresh' || !sessionMatchesTenant(req, claims)) {
     return res.status(401).json({ error: 'Please log in again', code: 'AUTH_REQUIRED' });
   }
-  one(`SELECT id, org_id, role, name FROM users WHERE id = $1 AND org_id = $2 AND active`, [claims.uid, claims.org])
+  one(`SELECT id, org_id, role, name, profile->'module_access' AS module_access FROM users WHERE id = $1 AND org_id = $2 AND active`, [claims.uid, claims.org])
     .then(user => {
       if (!user) return res.status(401).json({ error: 'Session expired. Please log in again.', code: 'USER_INACTIVE' });
-      req.user = { id: user.id, org: user.org_id, role: user.role, name: user.name };
+      req.user = { id: user.id, org: user.org_id, role: user.role, name: user.name, moduleAccess: user.module_access || {} };
       next();
     })
     .catch(next);
@@ -38,6 +38,10 @@ export function requireAuth(req, res, next) {
 /** allow('admin','sales') → 403 for everyone else */
 export const allow = (...roles) => (req, res, next) =>
   roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'You do not have access to this' });
+
+export const allowModule = module => (req, res, next) =>
+  req.user.role === 'admin' || (req.user.role !== 'customer' && req.user.moduleAccess?.[module] === true) ? next()
+    : res.status(403).json({ error: 'You do not have access to this module' });
 
 /** Wraps async route handlers so thrown errors become JSON 500s (or 4xx if err.status). */
 export const h = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(e => {

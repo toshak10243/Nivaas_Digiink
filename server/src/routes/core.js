@@ -11,6 +11,7 @@ import { maskPhoneRows } from '../lib/privacy.js';
 import { avatarUpload, privateFileKey, verifyUploadedFiles } from './projects.js';
 import { privateFileUrl } from './private-files.js';
 import { email as validEmail, phone as validPhone, text, number, oneOf, record, uuid, date as validDate } from '../lib/validate.js';
+import { normPhone } from '../services/meta.js';
 
 const r = Router();
 const USER_COLS = 'id, role, team_id, name, email, phone, active, profile, last_login, must_change_password, created_at';
@@ -91,7 +92,7 @@ r.get('/dashboard', h(async (req, res) => {
   const month = startExpr;
   if (role === 'admin') {
     const inv = await many(`SELECT u.status, count(*)::int AS n FROM units u JOIN projects p ON p.id = u.project_id WHERE p.org_id = $1 GROUP BY 1`, [org]);
-    const sales = await one(`SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND status <> 'cancelled' AND booking_date >= ${startExpr} AND booking_date < ${endExpr}`, [org, ...dateParams]);
+    const sales = await one(`SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND status <> 'cancelled' AND booking_origin = 'sale' AND booking_date >= ${startExpr} AND booking_date < ${endExpr}`, [org, ...dateParams]);
     const collected = await one(`SELECT coalesce(sum(p.amount),0) AS amount FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE b.org_id = $1 AND p.paid_on >= ${startExpr} AND p.paid_on < ${endExpr}`, [org, ...dateParams]);
     const pipeline = await many(`SELECT stage, count(*)::int AS n FROM leads WHERE org_id = $1 GROUP BY 1`, [org]);
     const visitScope = `v.org_id = $1 AND v.status IN ('scheduled','confirmed') AND v.scheduled_at > now() - interval '4 hours'`;
@@ -106,11 +107,11 @@ r.get('/dashboard', h(async (req, res) => {
                                   ORDER BY l.followup_at ASC LIMIT 8`, [org]);
     const tickets = await one(`SELECT count(*) FILTER (WHERE status IN ('open','in_progress'))::int AS open, count(*) FILTER (WHERE status IN ('open','in_progress') AND sla_due_at < now())::int AS late FROM tickets WHERE org_id = $1`, [org]);
     const board = await many(`SELECT u.id, u.name, u.role, count(b.id)::int AS units, coalesce(sum(b.deal_value),0) AS value
-                              FROM users u LEFT JOIN bookings b ON (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled' AND b.booking_date >= ${startExpr} AND b.booking_date < ${endExpr}
+                              FROM users u LEFT JOIN bookings b ON (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= ${startExpr} AND b.booking_date < ${endExpr}
                               WHERE u.org_id = $1 AND u.role IN ('sales','broker') AND u.active GROUP BY u.id ORDER BY units DESC, value DESC LIMIT 8`, [org, ...dateParams]);
     const trend = await many(`SELECT to_char(d, 'YYYY-MM') AS month, coalesce(sum(b.deal_value),0) AS value, count(b.id)::int AS units
                               FROM generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') d
-                              LEFT JOIN bookings b ON b.org_id = $1 AND b.status <> 'cancelled' AND date_trunc('month', b.booking_date) = d GROUP BY 1 ORDER BY 1`, [org]);
+                              LEFT JOIN bookings b ON b.org_id = $1 AND b.status <> 'cancelled' AND b.booking_origin = 'sale' AND date_trunc('month', b.booking_date) = d GROUP BY 1 ORDER BY 1`, [org]);
     return res.json({ role, inventory: inv, sales, collected: collected.amount, pipeline, visits,
       visits_count: visitStats.total, visits_next_7_days_count: visitStats.next_7_days,
       followups, tickets, leaderboard: board, trend });
@@ -127,7 +128,7 @@ r.get('/dashboard', h(async (req, res) => {
                                   FROM leads l
                                   WHERE l.org_id = $1 AND ${mine} AND l.followup_at IS NOT NULL AND l.stage NOT IN ('booked', 'lost')
                                   ORDER BY l.followup_at ASC LIMIT 8`, [org, id]);
-    const sold = await one(`SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND (sold_by = $2 OR broker_id = $2) AND status <> 'cancelled' AND booking_date >= ${month}`, [org, id]);
+    const sold = await one(`SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND (sold_by = $2 OR broker_id = $2) AND status <> 'cancelled' AND booking_origin = 'sale' AND booking_date >= ${month}`, [org, id]);
     const earn = await one(`SELECT coalesce(sum(amount) FILTER (WHERE status IN ('pending','approved')),0) AS pending, coalesce(sum(amount) FILTER (WHERE status = 'paid'),0) AS paid,
                               coalesce(sum(amount) FILTER (WHERE created_at >= ${month} AND status <> 'void'),0) AS month FROM commissions WHERE user_id = $1`, [id]);
     const waiting = await many(`SELECT c.id, l.name, l.phone, c.last_customer_at FROM chats c JOIN leads l ON l.id = c.lead_id
@@ -159,10 +160,10 @@ r.get('/dashboard/analytics', allow('admin'), h(async (req, res) => {
         count(*) FILTER (WHERE status='done')::int AS completed FROM site_visits WHERE org_id=$1 AND scheduled_at >= (SELECT min(month) FROM month_grid) GROUP BY 1
     ), booking_counts AS (
       SELECT date_trunc('month',booking_date) AS month,count(*)::int AS units,coalesce(sum(deal_value),0) AS sales
-      FROM bookings WHERE org_id=$1 AND status<>'cancelled' AND booking_date >= (SELECT min(month)::date FROM month_grid) GROUP BY 1
+      FROM bookings WHERE org_id=$1 AND status<>'cancelled' AND booking_origin = 'sale' AND booking_date >= (SELECT min(month)::date FROM month_grid) GROUP BY 1
     ), collection_counts AS (
       SELECT date_trunc('month',pay.paid_on) AS month,coalesce(sum(pay.amount),0) AS collected FROM payments pay JOIN bookings b ON b.id=pay.booking_id
-      WHERE b.org_id=$1 AND b.status<>'cancelled' AND pay.paid_on >= (SELECT min(month)::date FROM month_grid) GROUP BY 1
+      WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND pay.paid_on >= (SELECT min(month)::date FROM month_grid) GROUP BY 1
     ) SELECT to_char(g.month,'YYYY-MM') AS month,coalesce(l.leads,0)::int AS leads,coalesce(v.scheduled,0)::int AS visits_scheduled,
       coalesce(v.completed,0)::int AS visits_completed,coalesce(b.units,0)::int AS units,coalesce(b.sales,0) AS sales_value,coalesce(c.collected,0) AS collections
       FROM month_grid g LEFT JOIN lead_counts l USING(month) LEFT JOIN visit_counts v USING(month) LEFT JOIN booking_counts b USING(month) LEFT JOIN collection_counts c USING(month) ORDER BY g.month`, [req.user.org, months]);
@@ -190,8 +191,8 @@ r.get('/reports/conversions', allow('admin'), h(async (req, res) => {
                   WHEN l.source = 'leadsathi' THEN 'LeadSathi'
                   ELSE initcap(replace(l.source, '_', ' ')) END AS campaign_label,
              (SELECT count(*)::int FROM site_visits v WHERE v.lead_id = l.id AND v.status IN ('scheduled','confirmed','done')) AS visit_count,
-             (SELECT count(*)::int FROM bookings b WHERE b.lead_id = l.id AND b.status <> 'cancelled') AS booking_count,
-             (SELECT coalesce(sum(b.deal_value),0) FROM bookings b WHERE b.lead_id = l.id AND b.status <> 'cancelled') AS booked_value
+             (SELECT count(*)::int FROM bookings b WHERE b.lead_id = l.id AND b.status <> 'cancelled' AND b.booking_origin = 'sale') AS booking_count,
+             (SELECT coalesce(sum(b.deal_value),0) FROM bookings b WHERE b.lead_id = l.id AND b.status <> 'cancelled' AND b.booking_origin = 'sale') AS booked_value
       FROM leads l
       LEFT JOIN projects p ON p.id = l.project_id
       LEFT JOIN users br ON br.id = l.broker_id
@@ -316,12 +317,12 @@ r.get('/reports/analytics', allow('admin'), h(async (req, res) => {
     (SELECT count(*)::int FROM site_visits v JOIN leads vl ON vl.id=v.lead_id WHERE v.org_id=$1 AND v.scheduled_at >= ${previousStartParam}::date AND v.scheduled_at < ${previousEndParam}::date AND v.status IN ('scheduled','confirmed','done')${filters.visit}) AS visits_scheduled_prev,
     (SELECT count(*)::int FROM site_visits v JOIN leads vl ON vl.id=v.lead_id WHERE v.org_id=$1 AND v.scheduled_at >= $2::date AND v.scheduled_at < $3::date AND v.status='done'${filters.visit}) AS visits_completed,
     (SELECT count(*)::int FROM site_visits v JOIN leads vl ON vl.id=v.lead_id WHERE v.org_id=$1 AND v.scheduled_at >= ${previousStartParam}::date AND v.scheduled_at < ${previousEndParam}::date AND v.status='done'${filters.visit}) AS visits_completed_prev,
-    (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_units,
-    (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_date >= ${previousStartParam}::date AND b.booking_date < ${previousEndParam}::date${filters.booking}) AS sales_units_prev,
-    (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value,
-    (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_date >= ${previousStartParam}::date AND b.booking_date < ${previousEndParam}::date${filters.booking}) AS sales_value_prev,
-    (SELECT coalesce(sum(p.amount),0) FROM payments p JOIN bookings b ON b.id=p.booking_id JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND p.paid_on >= $2::date AND p.paid_on < $3::date${filters.booking}) AS collections,
-    (SELECT coalesce(sum(p.amount),0) FROM payments p JOIN bookings b ON b.id=p.booking_id JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND p.paid_on >= ${previousStartParam}::date AND p.paid_on < ${previousEndParam}::date${filters.booking}) AS collections_prev`, totalsValues);
+    (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_units,
+    (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= ${previousStartParam}::date AND b.booking_date < ${previousEndParam}::date${filters.booking}) AS sales_units_prev,
+    (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value,
+    (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= ${previousStartParam}::date AND b.booking_date < ${previousEndParam}::date${filters.booking}) AS sales_value_prev,
+    (SELECT coalesce(sum(p.amount),0) FROM payments p JOIN bookings b ON b.id=p.booking_id JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND p.paid_on >= $2::date AND p.paid_on < $3::date${filters.booking}) AS collections,
+    (SELECT coalesce(sum(p.amount),0) FROM payments p JOIN bookings b ON b.id=p.booking_id JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND p.paid_on >= ${previousStartParam}::date AND p.paid_on < ${previousEndParam}::date${filters.booking}) AS collections_prev`, totalsValues);
 
   const [sources, campaigns, projects, brokers, lostReasons, collections, leadsByMonth, visitsByMonth, salesByMonth, collectionsByMonth, team] = await Promise.all([
     many(`SELECT l.source, count(*)::int AS leads FROM leads l WHERE l.org_id=$1 AND l.created_at >= $2::date AND l.created_at < $3::date${filters.lead} GROUP BY l.source ORDER BY leads DESC`, values),
@@ -329,30 +330,30 @@ r.get('/reports/analytics', allow('admin'), h(async (req, res) => {
     many(`SELECT p.name AS project,
       (SELECT count(*)::int FROM leads l WHERE l.project_id=p.id AND l.org_id=$1 AND l.created_at >= $2::date AND l.created_at < $3::date${filters.lead}) AS leads,
       (SELECT count(*)::int FROM site_visits v JOIN leads vl ON vl.id=v.lead_id WHERE v.org_id=$1 AND vl.project_id=p.id AND v.scheduled_at >= $2::date AND v.scheduled_at < $3::date AND v.status IN ('scheduled','confirmed','done')${filters.visit}) AS visits,
-      (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND un.project_id=p.id AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS bookings,
-      (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND un.project_id=p.id AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value
+      (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND un.project_id=p.id AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS bookings,
+      (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND un.project_id=p.id AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value
       FROM projects p WHERE p.org_id=$1 ${filters.filters.project ? `AND p.id=${filters.binds.project}` : ''} ORDER BY sales_value DESC,leads DESC`, values),
     many(`SELECT u.id AS broker_id,u.name AS broker,
-      (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.broker_id=u.id AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS bookings,
-      (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.broker_id=u.id AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value,
+      (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.broker_id=u.id AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS bookings,
+      (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.broker_id=u.id AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value,
       (SELECT coalesce(sum(c.amount),0) FROM commissions c JOIN bookings b ON b.id=c.booking_id JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE c.user_id=u.id AND c.kind='broker_commission' AND c.status<>'void' AND b.org_id=$1 AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS commission
       FROM users u WHERE u.org_id=$1 AND u.role='broker' ${filters.filters.broker ? `AND u.id=${filters.binds.broker}` : ''} ORDER BY sales_value DESC`, values),
     many(`SELECT COALESCE(NULLIF(l.lost_reason,''),'Not specified') AS reason,count(*)::int AS leads FROM leads l WHERE l.org_id=$1 AND l.stage='lost' AND l.updated_at >= $2::date AND l.updated_at < $3::date${filters.lead} GROUP BY 1 ORDER BY leads DESC`, values),
     many(`SELECT p.name AS project,coalesce(sum(pay.amount),0) AS collected FROM payments pay JOIN bookings b ON b.id=pay.booking_id JOIN units un ON un.id=b.unit_id JOIN projects p ON p.id=un.project_id LEFT JOIN leads bl ON bl.id=b.lead_id
-      WHERE b.org_id=$1 AND b.status<>'cancelled' AND pay.paid_on >= $2::date AND pay.paid_on < $3::date${filters.booking} GROUP BY p.name ORDER BY collected DESC`, values),
+      WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND pay.paid_on >= $2::date AND pay.paid_on < $3::date${filters.booking} GROUP BY p.name ORDER BY collected DESC`, values),
     many(`SELECT to_char(date_trunc('month',l.created_at),'YYYY-MM') AS month,count(*)::int AS leads FROM leads l WHERE l.org_id=$1 AND l.created_at >= $2::date AND l.created_at < $3::date${filters.lead} GROUP BY 1 ORDER BY 1`, values),
     many(`SELECT to_char(date_trunc('month',v.scheduled_at),'YYYY-MM') AS month,count(*) FILTER (WHERE v.status IN ('scheduled','confirmed','done'))::int AS scheduled,count(*) FILTER (WHERE v.status='done')::int AS completed FROM site_visits v JOIN leads vl ON vl.id=v.lead_id WHERE v.org_id=$1 AND v.scheduled_at >= $2::date AND v.scheduled_at < $3::date${filters.visit} GROUP BY 1 ORDER BY 1`, values),
     many(`SELECT to_char(date_trunc('month',b.booking_date),'YYYY-MM') AS month,count(*)::int AS units,coalesce(sum(b.deal_value),0) AS sales_value
-      FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking} GROUP BY 1 ORDER BY 1`, values),
+      FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking} GROUP BY 1 ORDER BY 1`, values),
     many(`SELECT to_char(date_trunc('month',pay.paid_on),'YYYY-MM') AS month,coalesce(sum(pay.amount),0) AS collections
       FROM payments pay JOIN bookings b ON b.id=pay.booking_id JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id
-      WHERE b.org_id=$1 AND b.status<>'cancelled' AND pay.paid_on >= $2::date AND pay.paid_on < $3::date${filters.booking} GROUP BY 1 ORDER BY 1`, values),
+      WHERE b.org_id=$1 AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND pay.paid_on >= $2::date AND pay.paid_on < $3::date${filters.booking} GROUP BY 1 ORDER BY 1`, values),
     many(`SELECT u.id,u.name,u.profile->>'target_units' AS target_units,
       (SELECT count(*)::int FROM leads l WHERE l.org_id=$1 AND l.assigned_to=u.id AND l.created_at >= $2::date AND l.created_at < $3::date${filters.lead}) AS leads,
       (SELECT count(*)::int FROM leads l WHERE l.org_id=$1 AND l.assigned_to=u.id AND l.created_at >= $2::date AND l.created_at < $3::date AND l.first_touch_at IS NOT NULL${filters.lead}) AS contacted,
       (SELECT count(*)::int FROM site_visits v JOIN leads vl ON vl.id=v.lead_id WHERE v.org_id=$1 AND (v.agent_id=u.id OR vl.assigned_to=u.id) AND v.scheduled_at >= $2::date AND v.scheduled_at < $3::date AND v.status IN ('scheduled','confirmed','done')${filters.visit}) AS visits,
-      (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.sold_by=u.id AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS bookings,
-      (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.sold_by=u.id AND b.status<>'cancelled' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value,
+      (SELECT count(*)::int FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.sold_by=u.id AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS bookings,
+      (SELECT coalesce(sum(b.deal_value),0) FROM bookings b JOIN units un ON un.id=b.unit_id LEFT JOIN leads bl ON bl.id=b.lead_id WHERE b.org_id=$1 AND b.sold_by=u.id AND b.status<>'cancelled' AND b.booking_origin = 'sale' AND b.booking_date >= $2::date AND b.booking_date < $3::date${filters.booking}) AS sales_value,
       (SELECT round(avg(extract(epoch FROM (l.first_touch_at-l.created_at))/60))::int FROM leads l WHERE l.org_id=$1 AND l.assigned_to=u.id AND l.created_at >= $2::date AND l.created_at < $3::date AND l.first_touch_at IS NOT NULL AND l.first_touch_at >= l.created_at${filters.lead}) AS first_response_minutes
       FROM users u WHERE u.org_id=$1 AND u.role='sales' AND u.active ${filters.filters.salesperson ? `AND u.id=$${values.indexOf(filters.filters.salesperson)+1}` : ''} ORDER BY sales_value DESC,leads DESC`, values),
   ]);
@@ -382,7 +383,7 @@ r.get('/teams', allow('admin'), h(async (req, res) => {
 
 r.post('/teams', allow('admin'), h(async (req, res) => {
   const { name, role } = req.body || {};
-  if (!['admin', 'sales', 'broker', 'maintenance'].includes(role)) throw fail(400, 'Pick a team role');
+  if (!['admin', 'sales', 'broker', 'maintenance', 'staff'].includes(role)) throw fail(400, 'Pick a team role');
   const cleanName = text(name, 'Team name', { optional: false, max: 160 });
   const existing = await one(`SELECT id FROM teams WHERE org_id = $1 AND role = $2 AND lower(name) = lower($3)`, [req.user.org, role, cleanName]);
   if (existing) throw fail(409, 'A team with this name already exists for this role');
@@ -401,12 +402,19 @@ r.get('/team/:id/history', allow('admin'), h(async (req, res) => {
 
 r.get('/team', h(async (req, res) => {
   const role = req.query.role;
-  if (role !== undefined && !['admin', 'sales', 'broker', 'maintenance', 'customer'].includes(role)) throw fail(400, 'Unknown team role');
+  if (role !== undefined && !['admin', 'sales', 'broker', 'maintenance', 'staff', 'customer'].includes(role)) throw fail(400, 'Unknown team role');
   if (req.user.role !== 'admin' && role !== 'sales') throw fail(403, 'Admins only');
   const rows = await many(
     `SELECT ${USER_COLS.split(', ').map(c => 'u.' + c).join(', ')}, w.display AS whatsapp,
        (SELECT count(*)::int FROM leads l WHERE l.assigned_to = u.id AND l.stage NOT IN ('booked','lost')) AS open_leads,
-       (SELECT count(*)::int FROM bookings b WHERE (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled') AS units_sold
+       (SELECT count(*)::int FROM bookings b WHERE (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled') AS units_sold,
+       CASE WHEN u.role = 'customer' THEN COALESCE((SELECT jsonb_agg(jsonb_build_object(
+         'booking_id', b.id, 'project_id', p.id, 'project_name', p.name, 'unit_id', un.id,
+         'unit_no', un.unit_no, 'possession_date', b.possession_date, 'lead_number', l.lead_number,
+         'booking_origin', b.booking_origin) ORDER BY b.created_at DESC)
+         FROM bookings b JOIN units un ON un.id = b.unit_id JOIN projects p ON p.id = un.project_id
+         JOIN leads l ON l.id = b.lead_id WHERE b.org_id = u.org_id AND b.customer_id = u.id AND b.status <> 'cancelled'), '[]'::jsonb)
+       ELSE '[]'::jsonb END AS properties
      FROM users u LEFT JOIN wa_numbers w ON w.user_id = u.id
      WHERE u.org_id = $1 ${role ? 'AND u.role = $2' : ''} ORDER BY u.role, u.name`, role ? [req.user.org, role] : [req.user.org]);
   const visibleRows = req.user.role === 'admin' ? rows : rows.map(({ profile, ...u }) => ({ ...u, profile: { availability: profile.availability } }));
@@ -415,7 +423,7 @@ r.get('/team', h(async (req, res) => {
 
 r.post('/team', allow('admin'), h(async (req, res) => {
   const { role, team_id, name, email, phone, profile = {} } = req.body || {};
-  if (!['admin', 'sales', 'broker', 'maintenance'].includes(role)) throw fail(400, 'Pick a staff role');
+  if (!['admin', 'sales', 'broker', 'maintenance', 'staff'].includes(role)) throw fail(400, 'Pick a staff role');
   uuid(team_id, 'Team ID');
   const team = await one(`SELECT id FROM teams WHERE id = $1 AND org_id = $2 AND role = $3`, [team_id, req.user.org, role]);
   if (!team) throw fail(400, 'Choose a team for this person');
@@ -463,6 +471,11 @@ r.patch('/team/:id', allow('admin'), h(async (req, res) => {
       await t.q(`INSERT INTO team_member_history (org_id, user_id, field, old_value, new_value, changed_by, changed_by_name)
         VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7)`,
         [req.user.org, cur.id, field, JSON.stringify(oldValue), JSON.stringify(newValue), req.user.id, req.user.name]);
+      if (field === 'salary' && cur.role !== 'customer') {
+        await t.q(`INSERT INTO hr_appraisals (org_id,user_id,appraisal_date,old_salary,new_salary,changed_by,changed_by_name)
+          VALUES ($1,$2,current_date,$3,$4,$5,$6)`,
+        [req.user.org,cur.id,Number(oldValue || 0),Number(newValue || 0),req.user.id,req.user.name]);
+      }
     }
     return updated;
   });
@@ -475,6 +488,165 @@ r.post('/team/:id/reset-password', allow('admin'), h(async (req, res) => {
   const u = await one(`UPDATE users SET password_hash = $3, must_change_password = true WHERE id = $1 AND org_id = $2 RETURNING id`, [req.params.id, req.user.org, await bcrypt.hash(temp, 10)]);
   if (!u) throw fail(404, 'Not found');
   res.json({ temp_password: temp });
+}));
+
+r.patch('/team/:id/module-access', allow('admin'), h(async (req, res) => {
+  uuid(req.params.id, 'Team member ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['hr', 'finance'].includes(key)) ||
+      Object.values(body).some(value => typeof value !== 'boolean')) throw fail(400, 'Choose valid HR and Finance access');
+  const current = await one(`SELECT id,role FROM users WHERE id=$1 AND org_id=$2`, [req.params.id,req.user.org]);
+  if (!current || current.role === 'customer') throw fail(404, 'Staff member not found');
+  const updated = await one(`UPDATE users SET profile=jsonb_set(profile,'{module_access}',
+      COALESCE(profile->'module_access','{}'::jsonb) || $3::jsonb,true)
+    WHERE id=$1 AND org_id=$2 RETURNING id,profile->'module_access' AS module_access`,
+  [current.id,req.user.org,JSON.stringify(body)]);
+  res.json(updated);
+}));
+
+/** Attach a home owner login to a flat and its original lead history. */
+r.post('/homeowners', allow('admin'), h(async (req, res) => {
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['name', 'phone', 'email', 'project_id', 'unit_id', 'possession_date', 'lead_number'].includes(key))) throw fail(400, 'Unsupported home owner field');
+  const name = text(body.name, 'Name', { optional: false, max: 160 });
+  const email = validEmail(body.email, 'Email', { optional: false });
+  const rawPhone = validPhone(body.phone, 'Phone', { optional: false });
+  const phone = normPhone(rawPhone);
+  if (phone.length < 10 || phone.length > 15) throw fail(400, 'Enter a valid phone number');
+  uuid(body.project_id, 'Project ID');
+  uuid(body.unit_id, 'Unit ID');
+  const possessionDate = validDate(body.possession_date, 'Possession date', { optional: false }).slice(0, 10);
+  const leadNumber = body.lead_number ? text(body.lead_number, 'Lead Number', { max: 40 }).toUpperCase() : null;
+  if (leadNumber && !/^NIV-L-\d{6,}$/.test(leadNumber)) throw fail(400, 'Enter a valid Lead Number');
+  const tempPassword = crypto.randomBytes(9).toString('base64url');
+
+  const result = await tx(async t => {
+    const unit = await t.one(`SELECT un.id, un.unit_no, un.project_id, un.status FROM units un
+      JOIN projects p ON p.id = un.project_id WHERE un.id = $1 AND un.project_id = $2 AND p.org_id = $3
+      FOR UPDATE OF un`, [body.unit_id, body.project_id, req.user.org]);
+    if (!unit) throw fail(400, 'Choose a unit in this project');
+    if (unit.status === 'hold') throw fail(409, 'Release the unit hold before adding a home owner');
+    const booking = await t.one(`SELECT id, lead_id, customer_id, booking_origin FROM bookings
+      WHERE org_id = $1 AND unit_id = $2 AND status <> 'cancelled' FOR UPDATE`, [req.user.org, unit.id]);
+    if (booking?.customer_id) throw fail(409, 'This flat already has a home owner. Edit that account instead.');
+    await t.q(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${req.user.org}:${phone}`]);
+
+    let lead = booking ? await t.one(`SELECT * FROM leads WHERE id = $1 AND org_id = $2`, [booking.lead_id, req.user.org]) : null;
+    if (booking && leadNumber && lead?.lead_number !== leadNumber) throw fail(409, 'The flat is already linked to a different Lead Number');
+    if (booking && !leadNumber && lead?.phone && lead.phone !== phone && lead.email?.toLowerCase() !== email) {
+      throw fail(409, 'Enter the booking Lead Number to confirm this owner');
+    }
+    if (!lead && leadNumber) {
+      lead = await t.one(`SELECT * FROM leads WHERE org_id = $1 AND lead_number = $2`, [req.user.org, leadNumber]);
+      if (!lead) throw fail(404, 'Lead Number not found');
+    }
+    if (lead?.project_id && lead.project_id !== unit.project_id) throw fail(400, 'Lead Number belongs to another project');
+    if (!lead) {
+      const matches = await t.many(`SELECT * FROM leads WHERE org_id = $1 AND phone = $2
+        AND (project_id = $3 OR project_id IS NULL) ORDER BY created_at DESC LIMIT 2`, [req.user.org, phone, unit.project_id]);
+      if (matches.length > 1) throw fail(409, 'More than one lead has this phone. Enter the correct Lead Number');
+      if (matches[0] && matches[0].email?.toLowerCase() !== email && matches[0].name?.trim().toLowerCase() !== name.toLowerCase()) {
+        throw fail(409, 'This phone belongs to another lead. Enter the Lead Number to confirm the match.');
+      }
+      lead = matches[0] || null;
+    }
+    if (!lead) {
+      if (await t.one(`SELECT 1 FROM leads WHERE org_id = $1 AND phone = $2 AND stage <> 'lost'`, [req.user.org, phone])) {
+        throw fail(409, 'A lead has this phone in another project. Enter its Lead Number or review the lead first.');
+      }
+      lead = await t.one(`INSERT INTO leads (org_id, project_id, unit_id, name, phone, email, source, stage)
+        VALUES ($1,$2,$3,$4,$5,$6,'walk_in','booked') RETURNING *`,
+      [req.user.org, unit.project_id, unit.id, name, phone, email]);
+    }
+    if (lead.stage === 'lost' && lead.phone && await t.one(`SELECT 1 FROM leads WHERE org_id = $1 AND phone = $2 AND stage <> 'lost' AND id <> $3`, [req.user.org, lead.phone, lead.id])) {
+      throw fail(409, 'Another active lead has this phone. Review the Lead Number before adding the owner.');
+    }
+
+    let owner = await t.one(`SELECT id, role, active FROM users WHERE org_id = $1 AND lower(email) = $2 FOR UPDATE`, [req.user.org, email]);
+    let newLogin = false;
+    if (owner && owner.role !== 'customer') throw fail(409, 'This email belongs to a staff account');
+    if (owner) {
+      owner = await t.one(`UPDATE users SET name = $2, phone = $3, active = true WHERE id = $1 RETURNING id, name, email, phone, active`, [owner.id, name, phone]);
+    } else {
+      owner = await t.one(`INSERT INTO users (org_id, role, name, email, phone, password_hash, must_change_password)
+        VALUES ($1,'customer',$2,$3,$4,$5,true) RETURNING id, name, email, phone, active`,
+      [req.user.org, name, email, phone, await bcrypt.hash(tempPassword, 10)]);
+      newLogin = true;
+    }
+    const linkedBooking = booking
+      ? await t.one(`UPDATE bookings SET customer_id = $2, possession_date = $3, updated_at = now() WHERE id = $1 RETURNING id, booking_origin`, [booking.id, owner.id, possessionDate])
+      : await t.one(`INSERT INTO bookings (org_id, unit_id, lead_id, customer_id, deal_value, status, schedule, booking_date, possession_date, booking_origin, notes)
+          VALUES ($1,$2,$3,$4,0, CASE WHEN $5::date <= current_date THEN 'possession' ELSE 'booked' END,
+            '[]'::jsonb,$5,$5,'home_owner','Imported home ownership; sale amount not recorded')
+          RETURNING id, booking_origin, status`, [req.user.org, unit.id, lead.id, owner.id, possessionDate]);
+    if (!booking) await t.q(`UPDATE units SET status = $2, hold_by = NULL, hold_until = NULL, updated_at = now() WHERE id = $1`,
+      [unit.id, linkedBooking.status === 'possession' ? 'sold' : 'booked']);
+    await t.q(`UPDATE leads SET stage = 'booked', project_id = COALESCE(project_id, $2), unit_id = $3, updated_at = now() WHERE id = $1`,
+      [lead.id, unit.project_id, unit.id]);
+    await t.q(`INSERT INTO lead_events (lead_id, actor_id, kind, body) VALUES ($1,$2,'stage',$3)`,
+      [lead.id, req.user.id, `Home owner ${name} linked to ${unit.unit_no}`]);
+    return { ...owner, project_id: unit.project_id, unit_id: unit.id, unit_no: unit.unit_no,
+      possession_date: possessionDate, booking_id: linkedBooking.id, booking_origin: linkedBooking.booking_origin,
+      lead_number: lead.lead_number, temp_password: newLogin ? tempPassword : null };
+  });
+  res.status(201).json(result);
+}));
+
+r.patch('/homeowners/:id', allow('admin'), h(async (req, res) => {
+  uuid(req.params.id, 'Home owner ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['name', 'phone', 'email', 'active', 'booking_id', 'possession_date', 'project_id', 'unit_id'].includes(key))) throw fail(400, 'Unsupported home owner field');
+  const name = body.name === undefined ? null : text(body.name, 'Name', { optional: false, max: 160 });
+  const email = body.email === undefined ? null : validEmail(body.email, 'Email', { optional: false });
+  const phone = body.phone === undefined ? null : normPhone(validPhone(body.phone, 'Phone', { optional: false }));
+  if (phone && (phone.length < 10 || phone.length > 15)) throw fail(400, 'Enter a valid phone number');
+  if (body.active !== undefined && typeof body.active !== 'boolean') throw fail(400, 'Active must be true or false');
+  if (body.booking_id) uuid(body.booking_id, 'Booking ID');
+  if (body.project_id || body.unit_id) {
+    if (!body.booking_id || !body.project_id || !body.unit_id) throw fail(400, 'Select the property, project and flat to update');
+    uuid(body.project_id, 'Project ID');
+    uuid(body.unit_id, 'Unit ID');
+  }
+  const possessionDate = body.possession_date === undefined ? undefined : validDate(body.possession_date, 'Possession date', { optional: false }).slice(0, 10);
+  const result = await tx(async t => {
+    const current = await t.one(`SELECT id FROM users WHERE id = $1 AND org_id = $2 AND role = 'customer' FOR UPDATE`, [req.params.id, req.user.org]);
+    if (!current) throw fail(404, 'Home owner not found');
+    if (email && await t.one(`SELECT 1 FROM users WHERE org_id = $1 AND lower(email) = $2 AND id <> $3`, [req.user.org, email, current.id])) {
+      throw fail(409, 'An account with this email already exists');
+    }
+    if (possessionDate !== undefined || body.unit_id) {
+      if (!body.booking_id) throw fail(400, 'Select a property to update');
+      const property = await t.one(`SELECT b.id, b.unit_id, b.lead_id, b.status, b.booking_origin, un.project_id
+        FROM bookings b JOIN units un ON un.id = b.unit_id
+        WHERE b.id = $1 AND b.org_id = $2 AND b.customer_id = $3 AND b.status <> 'cancelled' FOR UPDATE OF b`,
+      [body.booking_id, req.user.org, current.id]);
+      if (!property) throw fail(404, 'Home owner property not found');
+      if (body.unit_id === property.unit_id && body.project_id !== property.project_id) throw fail(400, 'Choose a unit in this project');
+      if (body.unit_id && body.unit_id !== property.unit_id) {
+        if (property.booking_origin !== 'home_owner') throw fail(409, 'Recorded sales cannot be moved from the home owner form');
+        const nextUnit = await t.one(`SELECT un.id, un.status FROM units un JOIN projects p ON p.id = un.project_id
+          WHERE un.id = $1 AND un.project_id = $2 AND p.org_id = $3 FOR UPDATE OF un`,
+        [body.unit_id, body.project_id, req.user.org]);
+        if (!nextUnit) throw fail(400, 'Choose a unit in this project');
+        if (nextUnit.status === 'hold') throw fail(409, 'Release the unit hold before moving a home owner');
+        if (await t.one(`SELECT 1 FROM bookings WHERE org_id = $1 AND unit_id = $2 AND status <> 'cancelled'`, [req.user.org, nextUnit.id])) {
+          throw fail(409, 'This flat already has a home owner or booking');
+        }
+        await t.q(`UPDATE bookings SET unit_id = $2 WHERE id = $1`, [property.id, nextUnit.id]);
+        await t.q(`UPDATE units SET status = 'available', updated_at = now() WHERE id = $1`, [property.unit_id]);
+        await t.q(`UPDATE units SET status = $2, hold_by = NULL, hold_until = NULL, updated_at = now() WHERE id = $1`,
+          [nextUnit.id, property.status === 'possession' ? 'sold' : 'booked']);
+        if (!await t.one(`SELECT 1 FROM bookings WHERE lead_id = $1 AND id <> $2 AND status <> 'cancelled'`, [property.lead_id, property.id])) {
+          await t.q(`UPDATE leads SET project_id = $2, unit_id = $3, updated_at = now() WHERE id = $1`, [property.lead_id, body.project_id, nextUnit.id]);
+        }
+      }
+      if (possessionDate !== undefined) await t.q(`UPDATE bookings SET possession_date = $2, updated_at = now() WHERE id = $1`, [property.id, possessionDate]);
+    }
+    return t.one(`UPDATE users SET name = COALESCE($2,name), email = COALESCE($3,email),
+      phone = COALESCE($4,phone), active = COALESCE($5,active)
+      WHERE id = $1 RETURNING id, name, email, phone, active`, [current.id, name, email, phone, body.active ?? null]);
+  });
+  res.json(result);
 }));
 
 function defaultsFor(role, p) {
@@ -497,13 +669,14 @@ function validateTeamProfile(role, profile) {
   record(profile, 'Team profile');
   const keys = {
     sales: ['salary', 'target_units', 'incentive', 'availability', 'ai_twin'],
-    broker: ['firm', 'rera_agent_no', 'commission'],
-    maintenance: ['skills'], admin: [], customer: []
+    broker: ['firm', 'rera_agent_no', 'commission', 'salary'],
+    maintenance: ['skills', 'salary'], admin: ['salary'], staff: ['salary', 'department'], customer: []
   }[role];
   if (Object.keys(profile).some(k => !keys.includes(k))) throw fail(400, 'Unsupported field in team profile');
   const out = {};
+  if (role !== 'customer' && profile.salary !== undefined) out.salary = number(profile.salary, 'Monthly salary', { min: 0, max: 100_000_000, optional: false });
+  if (role === 'staff' && profile.department !== undefined) out.department = text(profile.department, 'Department', { optional: false, max: 100 });
   if (role === 'sales') {
-    if (profile.salary !== undefined) out.salary = number(profile.salary, 'Monthly salary', { min: 0, max: 100_000_000, optional: false });
     if (profile.target_units !== undefined) out.target_units = number(profile.target_units, 'Monthly target', { min: 0, max: 1000, integer: true, optional: false });
     if (profile.incentive !== undefined) out.incentive = validateRate(profile.incentive, 'Incentive');
     if (profile.availability !== undefined) out.availability = oneOf(profile.availability, 'Availability', ['available', 'busy', 'away'], { optional: false });

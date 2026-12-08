@@ -113,11 +113,13 @@ The complete variable list and defaults are documented in [`server/.env.example`
 | `PUBLIC_URL` | Public base URL used in links and webhook setup |
 | `BASE_DOMAIN` | Base hostname used to build and resolve tenant subdomains |
 | `JWT_SECRET` | Secret used to sign authentication tokens |
+| `FINANCE_DATA_KEY` | Separate stable secret (32+ characters) for encrypted Finance identity and bank details; required to register finance customers in production |
 | `UPLOAD_DIR` | Upload storage directory |
 | `GEMINI_API_KEY` | Optional Gemini AI integration |
 | `WHATSAPP_WEBHOOK_ENABLED` | Enable Meta inbound webhooks; defaults to `false` |
 | `META_APP_SECRET` and `META_VERIFY_TOKEN` | Required with strong values when WhatsApp webhooks are enabled |
 | `WA_INTRO_TEMPLATE` and `WA_TEMPLATE_LANG` | Approved WhatsApp introduction template settings |
+| `WA_EMI_REMINDER_TEMPLATE`, `WA_EMI_OVERDUE_TEMPLATE`, `WA_EMI_TEMPLATE_LANG` | Approved four-parameter WhatsApp templates for EMI reminders and overdue notices |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | Optional email delivery settings |
 
 Use strong unique secrets in deployed environments. Do not commit `.env` files or provider credentials.

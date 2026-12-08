@@ -5,6 +5,7 @@ import { money, inr, date, dateTime, sqft, phone } from '../lib/format.js';
 import { scheduleWithPaid } from './Bookings.jsx';
 import EmiCalculatorModal from '../components/EmiCalculatorModal.jsx';
 import DocPreviewModal from '../components/DocPreviewModal.jsx';
+import LeadHistory from '../components/LeadHistory.jsx';
 
 export default function Portal({ me, go, say }) {
   const [d, reloadD, errorD] = useLoad(() => api.get('/api/portal'), []);
@@ -52,7 +53,7 @@ export default function Portal({ me, go, say }) {
               >
                 {d.bookings.map(b => (
                   <option key={b.id} value={b.id}>
-                    Flat {b.unit_no} - {b.customer_name || 'Buyer'} ({b.project_name})
+                    {b.lead_number} · Flat {b.unit_no} - {b.customer_name || 'Buyer'} ({b.project_name})
                   </option>
                 ))}
               </select>
@@ -109,7 +110,8 @@ function Home({ b, me, go, say, onChange, tickets }) {
         <div className="hh-in">
           <span className="eyebrow">Welcome home, {displayName}</span>
           <h2>Flat {b.unit_no}, {b.project_name}</h2>
-          <p>{b.type_name} · Floor {b.floor}{b.facing ? ` · ${b.facing}` : ''} · {b.location} · Possession {b.possession}</p>
+          <p className="mono">{b.lead_number}</p>
+          <p>{b.type_name} · Floor {b.floor}{b.facing ? ` · ${b.facing}` : ''} · {b.location} · Possession {b.possession_date ? date(b.possession_date) : b.possession}</p>
           <div className="row">
             <Pill s={b.status} />
             <button className="btn sun" onClick={() => go('tickets')}><Icon name="wrench" />Raise a complaint</button>
@@ -128,10 +130,10 @@ function Home({ b, me, go, say, onChange, tickets }) {
           <span className="portal-overview-icon amber"><Icon name="layers" /></span>
           <div><small>Next construction milestone</small><b>{latestUpdate?.next_milestone || 'Not announced yet'}</b><span>{latestUpdate?.next_milestone_date ? `Expected ${date(latestUpdate.next_milestone_date)}` : 'We’ll share the schedule here'}</span></div>
         </article>
-        <article className="portal-overview-card">
+        {b.booking_origin !== 'home_owner' && <article className="portal-overview-card">
           <span className="portal-overview-icon blue"><Icon name="receipt" /></span>
           <div><small>Pending payment</small><b>{money(outstanding)}</b><span>{next ? `Next: ${next.milestone}` : 'All scheduled payments are complete'}</span></div>
-        </article>
+        </article>}
         <article className="portal-overview-card">
           <span className="portal-overview-icon violet"><Icon name="calendar" /></span>
           <div><small>Upcoming site visit</small><b>{upcomingVisit ? dateTime(upcomingVisit.scheduled_at) : 'No visit scheduled'}</b><span>{upcomingVisit ? `${upcomingVisit.project_name || b.project_name} · ${upcomingVisit.status.replaceAll('_', ' ')}` : 'Your visit will appear here'}</span></div>
@@ -168,7 +170,7 @@ function Home({ b, me, go, say, onChange, tickets }) {
       </section>
 
       <section className="grid2">
-        <div className="card">
+        {b.booking_origin !== 'home_owner' && <div className="card">
           <div className="card-h"><h3>Payments</h3><span className="muted">{paymentPercent}% paid</span></div>
           <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="specs three"><div><span>Total</span><b>{money(b.deal_value)}</b></div><div><span>Paid</span><b>{money(paid)}</b></div><div><span>Balance</span><b>{money(b.deal_value - paid)}</b></div></div>
@@ -204,11 +206,11 @@ function Home({ b, me, go, say, onChange, tickets }) {
               </div> : <div className="portal-payment-unconfigured">Verified payment instructions haven’t been added yet. Please contact {b.agent_name || 'your sales advisor'}{b.agent_phone ? ` at ${phone(b.agent_phone)}` : ''} before making a transfer.</div>}
             </div>
           </div>
-        </div>
+        </div>}
         <div className="card">
           <div className="card-h">
             <div><h3>Construction Progress</h3><span className="muted">A dated record of work at your project</span></div>
-            <span className="muted">Possession: {b.possession}</span>
+            <span className="muted">Possession: {b.possession_date ? date(b.possession_date) : b.possession}</span>
           </div>
           <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
@@ -275,7 +277,7 @@ function Home({ b, me, go, say, onChange, tickets }) {
         </div>
 
         <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="passport-cell"><span>Target possession</span><b>{b.possession || 'Not announced'}</b></div>
+          <div className="passport-cell"><span>Target possession</span><b>{b.possession_date ? date(b.possession_date) : b.possession || 'Not announced'}</b></div>
           <div className="eyebrow" style={{ marginTop: 4 }}>Registry & Handover Checklist</div>
           <div className="registry-checklist">
             {Object.entries({
@@ -314,7 +316,7 @@ function Home({ b, me, go, say, onChange, tickets }) {
               {otherDocs.map(document => <DocumentRow key={document.id} document={document} />)}
               {!floorPlanDocs.length && !otherDocs.length && !b.floorplan_url && !b.brochure_url && <span className="muted">No property documents have been shared yet.</span>}
             </div>
-            <button className="btn sm sun" onClick={() => setDocModal({ type: 'cost_sheet', data: { booking: { ...b, paid }, unit: { unit_no: b.unit_no, price: b.deal_value }, project: { name: b.project_name, location: b.location }, org: me.org } })}><Icon name="download" />Generate cost sheet</button>
+            {b.booking_origin !== 'home_owner' && <button className="btn sm sun" onClick={() => setDocModal({ type: 'cost_sheet', data: { booking: { ...b, paid }, unit: { unit_no: b.unit_no, price: b.deal_value }, project: { name: b.project_name, location: b.location }, org: me.org } })}><Icon name="download" />Generate cost sheet</button>}
           </div>
         </div>
       </section>
@@ -337,6 +339,7 @@ function Home({ b, me, go, say, onChange, tickets }) {
             ))}</div></div>
         </div>
       </section>
+      {me?.user?.role !== 'customer' && <LeadHistory history={b.lead_history} leadNumber={b.lead_number} />}
       {showEmi && (
         <EmiCalculatorModal
           initialPrice={b.deal_value}

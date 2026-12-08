@@ -443,7 +443,7 @@ export default function DocPreviewModal({ type, data = {}, onClose, say = alert 
     }
     if (type === 'receipt') {
       const { booking, payment, project } = data;
-      return `*PAYMENT RECEIPT*\n*Receipt No:* ${payment?.ref || 'RCP-' + (payment?.id || '01')}\n*Project:* ${project?.name || booking?.project_name}\n*Unit:* ${booking?.unit_no}\n*Received From:* ${booking?.customer_name}\n*Amount:* ${inr(payment?.amount || 0)}\n*Mode / UTR:* ${payment?.mode || 'NEFT'} - ${payment?.ref || '—'}\n*Against:* ${payment?.milestone || 'Installment'}\n\n_Thank you for your payment!_`;
+      return `*PAYMENT RECEIPT*\n*Receipt No:* ${payment?.ref || 'RCP-' + (payment?.id || '01')}\n*Lead Number:* ${booking?.lead_number || '—'}\n*Project:* ${project?.name || booking?.project_name}\n*Unit:* ${booking?.unit_no}\n*Received From:* ${booking?.customer_name}\n*Amount:* ${inr(payment?.amount || 0)}\n*Mode / UTR:* ${payment?.mode || 'NEFT'} - ${payment?.ref || '—'}\n*Against:* ${payment?.milestone || 'Installment'}\n\n_Thank you for your payment!_`;
     }
     return '';
   };
@@ -758,6 +758,10 @@ function ReceiptView({ data }) {
           <tr>
             <td>Received With Thanks From</td>
             <td><b>{booking.customer_name || 'Homebuyer'}</b></td>
+          </tr>
+          <tr>
+            <td>Lead Number</td>
+            <td className="mono"><b>{booking.lead_number}</b></td>
           </tr>
           <tr>
             <td>Mobile / Contact</td>

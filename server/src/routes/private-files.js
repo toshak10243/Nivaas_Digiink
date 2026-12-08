@@ -52,6 +52,12 @@ r.get('/:kind/:id', async (req, res) => {
     } else if (kind === 'booking-documents') {
       const document = await one(`SELECT storage_key FROM booking_documents WHERE id = $1 AND org_id = $2`, [id, org]);
       relPath = document?.storage_key;
+    } else if (kind === 'lead-documents') {
+      const document = await one(`SELECT storage_key FROM lead_documents WHERE id = $1 AND org_id = $2`, [id, org]);
+      relPath = document?.storage_key;
+    } else if (kind === 'finance-documents') {
+      const document = await one(`SELECT storage_key FROM finance_documents WHERE id = $1 AND org_id = $2`, [id, org]);
+      relPath = document?.storage_key;
     }
 
     if (!relPath) {

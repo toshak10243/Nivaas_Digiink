@@ -8,6 +8,8 @@ import { masterDb, one, pool } from './db.js';
 import { h, requireAuth } from './lib/auth.js';
 import auth from './routes/auth.js';
 import core from './routes/core.js';
+import hr from './routes/hr.js';
+import finance from './routes/finance.js';
 import projects from './routes/projects.js';
 import sales from './routes/sales.js';
 import service from './routes/service.js';
@@ -73,7 +75,7 @@ app.use('/auth', auth);
 app.use('/webhooks', webhooks);
 app.use('/', pub);
 app.use('/api/billing', requireAuth, billing);
-app.use('/api', requireAuth, subscriptionGuard, core, projects, sales, service);
+app.use('/api', requireAuth, subscriptionGuard, core, hr, finance, projects, sales, service);
 app.get('/health/live', (_req, res) => res.json({ ok: true }));
 app.get('/health/ready', async (_req, res) => {
   try {

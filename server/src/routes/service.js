@@ -8,6 +8,7 @@ import { notify } from '../services/notify.js';
 import { privateUpload, verifyUploadedFiles, privateFileKey } from './projects.js';
 import { privateFileUrl, signPrivateUrl } from './private-files.js';
 import { oneOf, number, text, uuid, futureDateTime } from '../lib/validate.js';
+import { leadHistory } from '../services/lead-history.js';
 
 const r = Router();
 export const CATEGORIES = ['seepage', 'plumbing', 'electrical', 'carpentry', 'paint', 'tiles', 'lift', 'parking', 'other'];
@@ -27,7 +28,7 @@ r.get('/portal', allow('customer', 'admin', 'sales'), h(async (req, res) => {
     whereClause += ` AND b.org_id = $1`;
   }
   const bookings = await many(
-    `SELECT b.*,
+    `SELECT b.*, b.possession_date::text AS possession_date, l.lead_number,
        COALESCE(c.name, l.name, 'Valued Buyer') AS customer_name,
        COALESCE(c.phone, l.phone, '') AS customer_phone,
        u.unit_no, u.floor, u.facing, t.name AS type_name, t.carpet_sqft, t.builtup_sqft, t.super_sqft, t.floorplan_url,
@@ -56,7 +57,8 @@ r.get('/portal', allow('customer', 'admin', 'sales'), h(async (req, res) => {
   } : null;
   for (const b of bookings) {
     b.payment_instructions = paymentInstructions;
-    b.payments = await many(`SELECT * FROM payments WHERE booking_id = $1 ORDER BY paid_on`, [b.id]);
+    b.payments = (await many(`SELECT * FROM payments WHERE booking_id = $1 ORDER BY paid_on`, [b.id]))
+      .map(payment => ({ ...payment, lead_number: b.lead_number }));
     b.updates = await many(`SELECT pu.*, tw.name AS tower_name FROM project_updates pu LEFT JOIN towers tw ON tw.id::text = pu.tower_id::text WHERE pu.project_id = $1 ORDER BY pu.created_at DESC LIMIT 20`, [b.project_id]);
     b.visits = b.lead_id ? await many(`SELECT v.id, v.scheduled_at, v.status, v.visitors_count, v.transport, v.pickup_address,
       p.name AS project_name, p.location AS project_location, p.map_url, u.name AS agent_name, u.phone AS agent_phone
@@ -65,6 +67,7 @@ r.get('/portal', allow('customer', 'admin', 'sales'), h(async (req, res) => {
     b.documents = (await many(`SELECT id, title, category, file_name, mime_type, size_bytes, created_at
       FROM booking_documents WHERE org_id = $1 AND booking_id = $2 ORDER BY created_at DESC`, [req.user.org, b.id]))
       .map(document => ({ ...document, url: signPrivateUrl('booking-documents', document.id, req.user.org, 3600) }));
+    if (req.user.role !== 'customer') b.lead_history = await leadHistory(req.user.org, b.lead_id);
   }
   res.json({ bookings });
 }));

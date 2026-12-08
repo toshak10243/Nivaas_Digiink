@@ -14,6 +14,8 @@ import Chats from './pages/Chats.jsx';
 import Bookings from './pages/Bookings.jsx';
 import Earnings from './pages/Earnings.jsx';
 import Team from './pages/Team.jsx';
+import HRBusiness from './pages/HRBusiness.jsx';
+import Finance from './pages/Finance.jsx';
 import Tickets from './pages/Tickets.jsx';
 import Settings from './pages/Settings.jsx';
 import Portal from './pages/Portal.jsx';
@@ -36,6 +38,8 @@ const NAV = {
     ['portal', 'Buyer Handover', 'shield'],
     ['earnings', 'Payouts', 'rupee'],
     ['team', 'Team', 'users'],
+    ['hr', 'HR & Business', 'chart'],
+    ['finance', 'Finance', 'rupee'],
     ['tickets', 'Complaints', 'wrench'],
     ['reports', 'Reports', 'chart'],
     ['settings', 'Settings', 'gear']
@@ -64,8 +68,10 @@ const NAV = {
     ['tickets', 'Complaints', 'wrench'],
     ['dashboard', 'Summary', 'home']
   ],
+  staff: [['staff-home', 'My account', 'user']],
   customer: [
     ['portal', 'Buyer Handover', 'shield'],
+    ['finance-portal', 'My EMIs', 'rupee'],
     ['tickets', 'Complaints', 'wrench']
   ],
 };
@@ -80,11 +86,15 @@ const TITLES = {
   portal: 'Buyer Handover & Construction Tracker',
   earnings: 'Payouts',
   team: 'Team',
+  hr: 'HR & Business',
+  finance: 'Finance',
+  'finance-portal': 'My EMIs',
+  'staff-home': 'My account',
   tickets: 'Complaints',
   reports: 'Reports',
   settings: 'Settings'
 };
-const ROLE_LABEL = { admin: 'Builder admin', sales: 'Sales agent', broker: 'Channel partner', maintenance: 'Maintenance', customer: 'Home owner' };
+const ROLE_LABEL = { admin: 'Builder admin', sales: 'Sales agent', broker: 'Channel partner', maintenance: 'Maintenance', staff: 'Office staff', customer: 'Home owner' };
 
 const parse = () => {
   if (location.pathname.startsWith('/s/')) return ['s', location.pathname.split('/')[2]];
@@ -157,7 +167,10 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
   }, [route, billing, me]);
   if (!me) return <div className="boot"><Logo size={44} /></div>;
   const role = me.user.role;
-  const nav = NAV[role];
+  const nav = [...NAV[role], ...(role !== 'admin' && role !== 'customer' ? [
+    ...(me.user.profile?.module_access?.hr ? [['hr', 'HR & Business', 'chart']] : []),
+    ...(me.user.profile?.module_access?.finance ? [['finance', 'Finance', 'rupee']] : []),
+  ] : [])];
   const page = nav.some(n => n[0] === route[0]) ? route[0] : nav[0][0];
   const adminWorkspace = role === 'admin';
   const executiveDashboard = role === 'admin' && page === 'dashboard';
@@ -235,6 +248,10 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
           {page === 'bookings' && <Bookings {...props} />}
           {page === 'earnings' && <Earnings {...props} />}
           {page === 'team' && <Team {...props} />}
+          {page === 'hr' && <HRBusiness {...props} />}
+          {page === 'finance' && <Finance {...props} />}
+          {page === 'finance-portal' && <Finance {...props} customer />}
+          {page === 'staff-home' && <div className="page"><h2>My account</h2><p>{me.user.name} · {ROLE_LABEL[role]}</p><p>Use the profile menu to update your account and password.</p></div>}
           {page === 'tickets' && <Tickets {...props} />}
           {page === 'settings' && <Settings {...props} />}
           {page === 'portal' && <Portal {...props} />}

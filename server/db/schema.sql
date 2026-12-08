@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS orgs (
 CREATE TABLE IF NOT EXISTS teams (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-  role text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance')),
+  role text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance','staff')),
   name text NOT NULL CHECK (length(trim(name)) > 0),
   created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -37,7 +37,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS teams_org_role_name_ci ON teams(org_id, role, 
 CREATE TABLE IF NOT EXISTS users (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id        uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-  role          text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance','customer')),
+  role          text NOT NULL CHECK (role IN ('admin','sales','broker','maintenance','staff','customer')),
   team_id       uuid,
   name          text NOT NULL,
   email         text NOT NULL,
@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS users (
   last_login    timestamptz,
   must_change_password boolean NOT NULL DEFAULT false,
   created_at    timestamptz NOT NULL DEFAULT now(),
+  joining_date  date NOT NULL DEFAULT current_date,
   UNIQUE (org_id, email)
 );
 CREATE INDEX IF NOT EXISTS users_org_role ON users(org_id, role);
@@ -77,6 +78,34 @@ END;
 $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS team_member_history_immutable ON team_member_history;
 CREATE TRIGGER team_member_history_immutable BEFORE UPDATE OR DELETE ON team_member_history
+  FOR EACH ROW EXECUTE FUNCTION prevent_team_history_changes();
+
+CREATE TABLE IF NOT EXISTS hr_attendance (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day date NOT NULL,
+  status text NOT NULL CHECK (status IN ('present','absent','half_day','leave')),
+  marked_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, user_id, day)
+);
+CREATE INDEX IF NOT EXISTS hr_attendance_org_day ON hr_attendance(org_id, day);
+
+CREATE TABLE IF NOT EXISTS hr_appraisals (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  appraisal_date date NOT NULL,
+  old_salary numeric(14,2) NOT NULL CHECK (old_salary >= 0),
+  new_salary numeric(14,2) NOT NULL CHECK (new_salary >= 0),
+  changed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  changed_by_name text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hr_appraisals_user_date ON hr_appraisals(user_id, appraisal_date DESC, created_at DESC);
+DROP TRIGGER IF EXISTS hr_appraisals_immutable ON hr_appraisals;
+CREATE TRIGGER hr_appraisals_immutable BEFORE UPDATE OR DELETE ON hr_appraisals
   FOR EACH ROW EXECUTE FUNCTION prevent_team_history_changes();
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -172,8 +201,17 @@ CREATE TABLE IF NOT EXISTS project_updates (
 );
 
 -- ---------- Sales pipeline ----------
+CREATE SEQUENCE IF NOT EXISTS lead_number_seq;
+CREATE OR REPLACE FUNCTION allocate_lead_number() RETURNS text AS $$
+DECLARE n bigint;
+BEGIN
+  n := nextval('lead_number_seq');
+  RETURN 'NIV-L-' || lpad(n::text, GREATEST(6, length(n::text)), '0');
+END;
+$$ LANGUAGE plpgsql;
 CREATE TABLE IF NOT EXISTS leads (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  lead_number   text NOT NULL UNIQUE,
   org_id        uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   project_id    uuid REFERENCES projects(id) ON DELETE SET NULL,
   name          text,
@@ -212,6 +250,19 @@ CREATE TABLE IF NOT EXISTS leads (
 CREATE INDEX IF NOT EXISTS leads_org_stage ON leads(org_id, stage);
 CREATE INDEX IF NOT EXISTS leads_assigned ON leads(assigned_to);
 CREATE UNIQUE INDEX IF NOT EXISTS leads_org_phone ON leads(org_id, phone) WHERE phone IS NOT NULL AND stage <> 'lost';
+CREATE OR REPLACE FUNCTION preserve_lead_number() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.lead_number := allocate_lead_number();
+  ELSIF NEW.lead_number IS DISTINCT FROM OLD.lead_number THEN
+    RAISE EXCEPTION 'Lead Number cannot be changed';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS leads_number_immutable ON leads;
+CREATE TRIGGER leads_number_immutable BEFORE INSERT OR UPDATE ON leads
+  FOR EACH ROW EXECUTE FUNCTION preserve_lead_number();
 
 CREATE TABLE IF NOT EXISTS lead_events (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -222,6 +273,34 @@ CREATE TABLE IF NOT EXISTS lead_events (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS lead_events_lead ON lead_events(lead_id, created_at);
+CREATE OR REPLACE FUNCTION record_lead_notes() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'INSERT' AND NULLIF(trim(NEW.notes), '') IS NOT NULL THEN
+    INSERT INTO lead_events (lead_id, kind, body) VALUES (NEW.id, 'note', 'Initial note: ' || NEW.notes);
+  ELSIF TG_OP = 'UPDATE' AND NEW.notes IS DISTINCT FROM OLD.notes THEN
+    INSERT INTO lead_events (lead_id, kind, body) VALUES (NEW.id, 'note',
+      'Notes changed from "' || COALESCE(OLD.notes, '') || '" to "' || COALESCE(NEW.notes, '') || '"');
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS leads_notes_history ON leads;
+CREATE TRIGGER leads_notes_history AFTER INSERT OR UPDATE OF notes ON leads
+  FOR EACH ROW EXECUTE FUNCTION record_lead_notes();
+
+CREATE TABLE IF NOT EXISTS lead_documents (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  lead_id uuid NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  title text NOT NULL,
+  file_name text NOT NULL,
+  mime_type text NOT NULL,
+  size_bytes bigint NOT NULL CHECK (size_bytes > 0),
+  storage_key text NOT NULL,
+  uploaded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS lead_documents_lead ON lead_documents(lead_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS site_visits (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -264,7 +343,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id         uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   unit_id        uuid NOT NULL REFERENCES units(id),
-  lead_id        uuid REFERENCES leads(id) ON DELETE SET NULL,
+  lead_id        uuid NOT NULL REFERENCES leads(id) ON DELETE RESTRICT,
   customer_id    uuid REFERENCES users(id) ON DELETE SET NULL,
   sold_by        uuid REFERENCES users(id) ON DELETE SET NULL,   -- sales agent
   broker_id      uuid REFERENCES users(id) ON DELETE SET NULL,
@@ -272,6 +351,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   discount       numeric NOT NULL DEFAULT 0,
   booking_amount numeric NOT NULL DEFAULT 0,
   booking_date   date NOT NULL DEFAULT current_date,
+  possession_date date,
+  booking_origin text NOT NULL DEFAULT 'sale' CHECK (booking_origin IN ('sale','home_owner')),
   status         text NOT NULL DEFAULT 'booked' CHECK (status IN ('booked','agreement','registered','possession','cancelled')),
   schedule       jsonb NOT NULL DEFAULT '[]',  -- [{milestone, pct, amount, due}]
   handover_status text NOT NULL DEFAULT 'pending',
@@ -282,6 +363,28 @@ CREATE TABLE IF NOT EXISTS bookings (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_unit_live ON bookings(unit_id) WHERE status <> 'cancelled';
+CREATE OR REPLACE FUNCTION preserve_booking_lead() RETURNS trigger AS $$
+BEGIN
+  IF NEW.lead_id IS DISTINCT FROM OLD.lead_id THEN
+    RAISE EXCEPTION 'Booking Lead Number cannot be changed';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS bookings_lead_immutable ON bookings;
+CREATE TRIGGER bookings_lead_immutable BEFORE UPDATE ON bookings
+  FOR EACH ROW EXECUTE FUNCTION preserve_booking_lead();
+CREATE OR REPLACE FUNCTION protect_booked_lead() RETURNS trigger AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM bookings WHERE lead_id = OLD.id) THEN
+    RAISE EXCEPTION 'Booked leads cannot be deleted';
+  END IF;
+  RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS leads_booked_delete_guard ON leads;
+CREATE TRIGGER leads_booked_delete_guard BEFORE DELETE ON leads
+  FOR EACH ROW EXECUTE FUNCTION protect_booked_lead();
 
 -- Auditable unit price offers. Discounts can only be booked from an approved quote.
 CREATE TABLE IF NOT EXISTS price_quotes (
@@ -333,6 +436,94 @@ CREATE TABLE IF NOT EXISTS payments (
   ref        text,
   milestone  text,
   created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS finance_plans (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  months int NOT NULL CHECK (months BETWEEN 1 AND 360),
+  annual_rate numeric(7,3) NOT NULL CHECK (annual_rate BETWEEN 0 AND 100),
+  down_payment_pct numeric(6,3) NOT NULL CHECK (down_payment_pct BETWEEN 0 AND 99.999),
+  late_fee_flat numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_flat >= 0),
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id,name)
+);
+CREATE TABLE IF NOT EXISTS finance_loans (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  booking_id uuid NOT NULL UNIQUE REFERENCES bookings(id) ON DELETE RESTRICT,
+  customer_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  plan_id uuid NOT NULL REFERENCES finance_plans(id),
+  applicant_name text NOT NULL,
+  applicant_phone text NOT NULL,
+  applicant_email text NOT NULL,
+  whatsapp_consent boolean NOT NULL DEFAULT false,
+  sensitive_data text NOT NULL,
+  sale_value numeric(14,2) NOT NULL CHECK (sale_value > 0),
+  down_payment numeric(14,2) NOT NULL CHECK (down_payment >= 0),
+  principal numeric(14,2) NOT NULL CHECK (principal > 0),
+  annual_rate numeric(7,3) NOT NULL CHECK (annual_rate BETWEEN 0 AND 100),
+  months int NOT NULL CHECK (months BETWEEN 1 AND 360),
+  total_interest numeric(14,2) NOT NULL CHECK (total_interest >= 0),
+  total_due numeric(14,2) NOT NULL CHECK (total_due > 0),
+  late_fee_flat numeric(14,2) NOT NULL DEFAULT 0,
+  first_due_date date NOT NULL,
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS finance_loans_org_customer ON finance_loans(org_id,customer_id);
+CREATE TABLE IF NOT EXISTS finance_installments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE CASCADE,
+  installment_no int NOT NULL,
+  due_date date NOT NULL,
+  principal_due numeric(14,2) NOT NULL CHECK (principal_due >= 0),
+  interest_due numeric(14,2) NOT NULL CHECK (interest_due >= 0),
+  amount_due numeric(14,2) NOT NULL CHECK (amount_due > 0),
+  UNIQUE (loan_id,installment_no)
+);
+CREATE INDEX IF NOT EXISTS finance_installments_due ON finance_installments(due_date);
+CREATE TABLE IF NOT EXISTS finance_payments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  installment_id uuid NOT NULL UNIQUE REFERENCES finance_installments(id) ON DELETE RESTRICT,
+  amount numeric(14,2) NOT NULL CHECK (amount > 0),
+  late_fee numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee >= 0),
+  paid_on date NOT NULL,
+  mode text NOT NULL,
+  reference text,
+  recorded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finance_documents (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE CASCADE,
+  payment_id uuid REFERENCES finance_payments(id) ON DELETE SET NULL,
+  category text NOT NULL CHECK (category IN ('identity','agreement','cheque','bank','receipt','other')),
+  title text NOT NULL,
+  file_name text NOT NULL,
+  mime_type text NOT NULL,
+  size_bytes bigint NOT NULL CHECK (size_bytes > 0),
+  storage_key text NOT NULL,
+  uploaded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS finance_documents_loan ON finance_documents(loan_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS finance_reminder_deliveries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('before_3','before_1','overdue')),
+  channel text NOT NULL CHECK (channel IN ('whatsapp','sms','in_app')),
+  status text NOT NULL CHECK (status IN ('sending','sent','failed','skipped')),
+  error text,
+  external_id text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (installment_id,kind,channel)
 );
 
 -- Broker commission and sales incentive, one row per person per booking

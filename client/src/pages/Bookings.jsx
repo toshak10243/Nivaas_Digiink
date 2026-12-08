@@ -3,6 +3,7 @@ import { api } from '../api/index.js';
 import { Icon, Pill, Drawer, Field, Seg, useLoad, Loading, Empty } from '../components/ui.jsx';
 import { money, inr, date, phone } from '../lib/format.js';
 import DocPreviewModal from '../components/DocPreviewModal.jsx';
+import LeadHistory from '../components/LeadHistory.jsx';
 
 export default function Bookings({ me, say, go, params }) {
   const [rows, reload] = useLoad(() => api.get('/api/bookings'), []);
@@ -20,9 +21,9 @@ export default function Bookings({ me, say, go, params }) {
           <tbody>{shown.map(b => (
             <tr key={b.id} onClick={() => go('bookings/' + b.id)} style={{ cursor: 'pointer' }}>
               <td><b>{b.unit_no}</b><div className="muted" style={{ fontSize: 12 }}>{b.project_name}</div></td>
-              <td>{b.customer_name}<div className="muted mono" style={{ fontSize: 12 }}>{phone(b.customer_phone)}</div></td>
-              <td>{b.sold_by_name || '—'}</td><td>{b.broker_name || '—'}</td><td className="num">{money(b.deal_value)}</td>
-              <td><div className="paybar"><i style={{ width: `${Math.min(100, (b.paid / b.deal_value) * 100)}%` }} /></div><span className="num muted" style={{ fontSize: 12 }}>{money(b.paid)} · {Math.round((b.paid / b.deal_value) * 100)}%</span></td>
+              <td>{b.customer_name}<div className="muted mono" style={{ fontSize: 12 }}>{b.lead_number} · {phone(b.customer_phone)}</div></td>
+              <td>{b.sold_by_name || '—'}</td><td>{b.broker_name || '—'}</td><td className="num">{b.booking_origin === 'home_owner' ? 'Not recorded' : money(b.deal_value)}</td>
+              <td>{b.booking_origin === 'home_owner' ? <span className="muted">Imported owner</span> : <><div className="paybar"><i style={{ width: `${Math.min(100, (b.paid / b.deal_value) * 100)}%` }} /></div><span className="num muted" style={{ fontSize: 12 }}>{money(b.paid)} · {Math.round((b.paid / b.deal_value) * 100)}%</span></>}</td>
               <td><Pill s={b.status} /></td><td className="time">{date(b.booking_date)}</td>
               <td style={{ textAlign: 'right' }} onClick={e => e.stopPropagation()}>
                 <button
@@ -56,7 +57,8 @@ function BookingDrawer({ id, me, say, onClose, onChange }) {
   if (!b) return <Drawer title="Loading…" onClose={onClose}><Loading /></Drawer>;
   const admin = me.user.role === 'admin';
   const paid = b.payments.reduce((a, p) => a + Number(p.amount || 0), 0);
-  const sched = scheduleWithPaid({ ...b, paid });
+  const importedOwner = b.booking_origin === 'home_owner';
+  const sched = importedOwner ? [] : scheduleWithPaid({ ...b, paid });
   const next = sched.find(m => m.state !== 'paid');
   const refresh = () => { reload(); onChange(); };
   const record = async () => { try { await api.post(`/api/bookings/${b.id}/payments`, { ...pay, amount: Number(pay.amount), milestone: pay.milestone || next?.milestone }); setPay({ amount: '', mode: 'NEFT', ref: '', milestone: '' }); say('Payment recorded. The buyer is notified.'); refresh(); } catch (e) { say(e.message); } };
@@ -75,16 +77,18 @@ function BookingDrawer({ id, me, say, onClose, onChange }) {
   };
 
   return (
-    <Drawer title={`${b.unit_no} · ${b.customer_name}`} sub={`${b.project_name} · ${b.type_name} · booked ${date(b.booking_date)}`} onClose={onClose} actions={<Pill s={b.status} />}>
+    <Drawer title={`${b.unit_no} · ${b.customer_name}`} sub={`${b.lead_number} · ${b.project_name} · ${b.type_name} · ${importedOwner ? 'possession' : 'booked'} ${date(b.booking_date)}`} onClose={onClose} actions={<Pill s={b.status} />}>
       <div className="specs">
-        <div><span>Deal value</span><b>{inr(b.deal_value)}</b></div><div><span>Discount given</span><b>{inr(b.discount)}</b></div>
-        <div><span>Collected</span><b>{inr(paid)}</b></div><div><span>Balance</span><b>{inr(b.deal_value - paid)}</b></div>
+        <div><span>Deal value</span><b>{importedOwner ? 'Not recorded' : inr(b.deal_value)}</b></div><div><span>Discount given</span><b>{importedOwner ? '—' : inr(b.discount)}</b></div>
+        <div><span>Collected</span><b>{importedOwner ? '—' : inr(paid)}</b></div><div><span>Balance</span><b>{importedOwner ? '—' : inr(b.deal_value - paid)}</b></div>
       </div>
-      <div className="paybar big"><i style={{ width: `${Math.min(100, (paid / b.deal_value) * 100)}%` }} /></div>
+      {!importedOwner && <div className="paybar big"><i style={{ width: `${Math.min(100, (paid / b.deal_value) * 100)}%` }} /></div>}
+      {importedOwner && <div className="note">This home ownership was added by an admin. Its sale amount and payment schedule were not recorded.</div>}
       <div className="minirow"><Icon name="user" /><span style={{ flex: 1 }}>{b.customer_name} · <span className="mono">{phone(b.customer_phone)}</span>{b.customer_email ? ` · ${b.customer_email}` : ''}</span></div>
       <div className="minirow"><Icon name="briefcase" /><span style={{ flex: 1 }}>Sold by {b.sold_by_name || '—'}{b.broker_name ? ` with broker ${b.broker_name}` : ''}</span></div>
+      <LeadHistory history={b.lead_history} leadNumber={b.lead_number} />
 
-      <div><div className="eyebrow" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {!importedOwner && <div><div className="eyebrow" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <span>Payment schedule</span>
         {next && <button className="btn sm" onClick={() => setDocModal({ type: 'demand_letter', data: { booking: { ...b, paid }, milestone: next, org: me.org } })}><Icon name="download" />Next Demand Letter</button>}
       </div>
@@ -100,9 +104,9 @@ function BookingDrawer({ id, me, say, onClose, onChange }) {
               </button>
             )}
           </div>
-        ))}</div></div>
+        ))}</div></div>}
 
-      {admin && b.status !== 'cancelled' && (
+      {admin && !importedOwner && b.status !== 'cancelled' && (
         <div className="card" style={{ boxShadow: 'none' }}><div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <b>Record a payment</b>
           <div className="kgrid">

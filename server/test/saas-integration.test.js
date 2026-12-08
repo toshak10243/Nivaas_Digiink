@@ -77,8 +77,8 @@ test('two builders and the platform use separate hosts, sessions, records and fi
       VALUES ($1,'customer','Buyer fixture','buyer@example.test',$2) RETURNING id`, [org, hash])).rows[0].id;
     const booked = (await db.query(`INSERT INTO units (project_id,unit_no,floor,status)
       VALUES ($1,'102',1,'booked') RETURNING id`, [project])).rows[0].id;
-    await db.query(`INSERT INTO bookings (org_id,unit_id,customer_id,deal_value,schedule)
-      VALUES ($1,$2,$3,100000,jsonb_build_array(jsonb_build_object('milestone','Fixture payment','amount',20000,'due',CURRENT_DATE::text)))`, [org, booked, buyer]);
+    await db.query(`INSERT INTO bookings (org_id,unit_id,lead_id,customer_id,deal_value,schedule)
+      VALUES ($1,$2,$3,$4,100000,jsonb_build_array(jsonb_build_object('milestone','Fixture payment','amount',20000,'due',CURRENT_DATE::text)))`, [org, booked, lead, buyer]);
     return { org, project, unit, visit, buyer, upload: '/uploads/' + org + '/' + file };
   }
   const [alpha, beta] = await Promise.all([seed(a, 'Alpha'), seed(b, 'Beta')]);
