@@ -57,7 +57,7 @@ export default function Leads({ me, say, go, params }) {
     if (followFilter === 'overdue' && !isOverdue(l.followup_at)) return false;
     if (followFilter === 'upcoming' && !isFuture(l.followup_at)) return false;
     if (priority !== 'all' && l.priority_level !== priority) return false;
-    if (q && !`${l.name} ${l.phone} ${l.unit_no || ''}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (q && !`${l.name} ${l.phone} ${l.lead_number || ''} ${l.unit_no || ''}`.toLowerCase().includes(q.toLowerCase())) return false;
     return true;
   });
   const sellers = (team || []).filter(u => ['sales', 'broker'].includes(u.role));
@@ -121,7 +121,7 @@ export default function Leads({ me, say, go, params }) {
         <Seg value={temp} onChange={setTemp} label="Temperature" options={[['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['cold', 'Cold']]} />
         <Seg value={followFilter} onChange={setFollowFilter} label="Follow-ups" options={[['all', 'All'], ['today', 'Today'], ['overdue', 'Overdue'], ['upcoming', 'Future']]} />
         <Seg value={priority} onChange={setPriority} label="Priority" options={[['all', 'All'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]} />
-        <label className="search" style={{ flex: '1 1 200px', maxWidth: 260 }}><Icon name="search" /><span className="sr">Search</span><input placeholder="Name, phone or unit" value={q} onChange={e => setQ(e.target.value)} /></label>
+        <label className="search" style={{ flex: '1 1 200px', maxWidth: 260 }}><Icon name="search" /><span className="sr">Search</span><input placeholder="Lead Number, name, phone or unit" value={q} onChange={e => setQ(e.target.value)} /></label>
       </div>
 
       {role !== 'broker' && <div className="invbar" role="group" aria-label="Lead assignment filters">
@@ -158,10 +158,10 @@ export default function Leads({ me, say, go, params }) {
       {leadError ? <Empty icon="funnel" title="Could not load leads">{leadError} <button className="btn sm" onClick={reload}>Retry</button></Empty>
         : !leads ? <Loading /> : shown.length === 0 ? <Empty icon="funnel" title="No matching leads" /> : (
         <div className="card tablewrap"><table>
-          <thead><tr><th className="lead-select-cell"><input className="crm-checkbox" type="checkbox" checked={isAllSelected} ref={el => { if (el) el.indeterminate = selected.size > 0 && !isAllSelected; }} onChange={toggleSelectAll} aria-label="Select all visible leads" /></th><th>Name</th><th>Phone</th><th>Stage</th><th>Interest</th><th>Priority</th><th>Next action</th><th>Budget</th><th>Source</th>{role === 'admin' && <th>Owner</th>}<th>Next visit</th><th>Updated</th></tr></thead>
+          <thead><tr><th className="lead-select-cell"><input className="crm-checkbox" type="checkbox" checked={isAllSelected} ref={el => { if (el) el.indeterminate = selected.size > 0 && !isAllSelected; }} onChange={toggleSelectAll} aria-label="Select all visible leads" /></th><th>Lead Number</th><th>Name</th><th>Phone</th><th>Stage</th><th>Interest</th><th>Priority</th><th>Next action</th><th>Budget</th><th>Source</th>{role === 'admin' && <th>Owner</th>}<th>Next visit</th><th>Updated</th></tr></thead>
           <tbody>{shown.map(l => (
-            <tr key={l.id} className={selected.has(l.id) ? 'row-selected' : ''} onClick={() => go('leads/' + l.id)}>
-              <td className="lead-select-cell" onClick={e => e.stopPropagation()}><input className="crm-checkbox" type="checkbox" checked={selected.has(l.id)} onChange={() => toggleOne(l.id)} aria-label={`Select ${l.name || phone(l.phone)}`} /></td><td><div className="who"><span className={'tdot ' + l.temperature} /><b>{l.name || '—'}</b></div></td><td className="mono" style={{ fontSize: 13 }}>{phone(l.phone)}</td>
+            <tr key={l.id} className={selected.has(l.id) ? 'row-selected' : ''} onClick={() => go('leads/' + l.lead_number)}>
+              <td className="lead-select-cell" onClick={e => e.stopPropagation()}><input className="crm-checkbox" type="checkbox" checked={selected.has(l.id)} onChange={() => toggleOne(l.id)} aria-label={`Select ${l.name || phone(l.phone)}`} /></td><td className="mono">{l.lead_number}</td><td><div className="who"><span className={'tdot ' + l.temperature} /><b>{l.name || '—'}</b></div></td><td className="mono" style={{ fontSize: 13 }}>{phone(l.phone)}</td>
               <td>{stageLabel(l.stage)}</td><td>{[l.config_pref, l.unit_no, l.project_name].filter(Boolean).join(' · ')}</td><td>{l.priority_level !== 'closed' && <span className={`lead-priority ${l.priority_level}`} title={(l.priority_reasons || []).join(' · ')}>{l.priority_level} · {l.priority_score}</span>}</td><td>{l.followup_at ? dateTime(l.followup_at) : l.recommended_action || 'Schedule follow-up'}</td><td>{l.budget || '—'}</td><td>{SOURCES[l.source] || l.source}{l.broker_name ? ` · ${l.broker_name}` : ''}</td>
               {role === 'admin' && <td>{l.assigned_name || <span className="pill hot">Unassigned</span>}</td>}<td>{l.next_visit ? dateTime(l.next_visit) : '—'}</td><td className="time">{ago(l.updated_at)}</td>
             </tr>))}</tbody>
@@ -169,7 +169,7 @@ export default function Leads({ me, say, go, params }) {
       )}
 
       {openId && <LeadDrawer id={openId} me={me} say={say} go={go} sellers={sellers} projects={projects || []} onClose={() => go('leads')} onChange={reload} />}
-      {adding && <AddLead me={me} projects={projects || []} say={say} onClose={() => setAdding(false)} onDone={l => { setAdding(false); reload(); go('leads/' + l.id); }} />}
+      {adding && <AddLead me={me} projects={projects || []} say={say} onClose={() => setAdding(false)} onDone={l => { setAdding(false); reload(); go('leads/' + l.lead_number); }} />}
       {importing && <LeadImportModal onClose={() => setImporting(false)} onDone={message => { setImporting(false); say(message); reload(); }} />}
       {bulkModal === 'delete' && <Modal title={`Delete ${selected.size} leads?`} onClose={() => !busyBulk && setBulkModal(null)} footer={<><button className="btn" disabled={busyBulk} onClick={() => setBulkModal(null)}>Cancel</button><button className="btn danger-btn" disabled={busyBulk} onClick={handleBulkDelete}>{busyBulk ? 'Deleting…' : 'Delete leads'}</button></>}><p>This permanently deletes the selected lead records. This action cannot be undone.</p></Modal>}
     </div>
@@ -186,6 +186,7 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
   const [fDate, setFDate] = useState('');
   const [fType, setFType] = useState('call');
   const [fNote, setFNote] = useState('');
+  const [documentsBusy, setDocumentsBusy] = useState(false);
   if (!l) return <Drawer title="Loading”¦" onClose={onClose}><Loading /></Drawer>;
   const smart = prioritizeLead(l);
   const refresh = () => { reload(); onChange(); };
@@ -193,6 +194,17 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
   const assign = async user_id => { try { const r = await api.post(`/api/leads/${l.id}/assign`, { user_id: user_id || null }); say(`Assigned to ${r.name}`); refresh(); } catch (e) { say(e.message); } };
   const addEvent = async kind => { if (!note.trim()) return; await api.post(`/api/leads/${l.id}/events`, { kind, body: note }); setNote(''); refresh(); };
   const book = async () => { if (!visit) return; try { await api.post(`/api/leads/${l.id}/visits`, { scheduled_at: new Date(visit).toISOString() }); setVisit(''); say('Site visit booked'); refresh(); } catch (e) { say(e.message); } };
+  const uploadDocuments = async event => {
+    const files = [...(event.target.files || [])];
+    if (!files.length) return;
+    const form = new FormData();
+    files.forEach(file => form.append('files', file));
+    setDocumentsBusy(true);
+    try { await api.post(`/api/leads/${l.id}/documents`, form); say('Lead documents uploaded'); refresh(); }
+    catch (error) { say(error.message); }
+    setDocumentsBusy(false);
+    event.target.value = '';
+  };
 
   const scheduleFollowup = async (isoDate, type, noteText) => {
     try {
@@ -266,7 +278,7 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
   };
 
   return (
-    <Drawer title={l.name || phone(l.phone)} sub={`${SOURCES[l.source] || l.source} · added ${ago(l.created_at)} ago${l.broker ? ` · broker ${l.broker.name}${l.broker.firm ? ' (' + l.broker.firm + ')' : ''}` : ''}`} onClose={onClose} actions={<Pill s={l.temperature} />}>
+    <Drawer title={l.name || phone(l.phone)} sub={`${l.lead_number} · ${SOURCES[l.source] || l.source} · added ${ago(l.created_at)} ago${l.broker ? ` · broker ${l.broker.name}${l.broker.firm ? ' (' + l.broker.firm + ')' : ''}` : ''}`} onClose={onClose} actions={<Pill s={l.temperature} />}>
       <div className="callbar">
         {role === 'broker'
           ? <span className="btn" aria-label="Customer phone number masked"><Icon name="phone" />{phone(l.phone)}</span>
@@ -382,6 +394,11 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
       {l.shares.length > 0 && <div><div className="eyebrow" style={{ marginBottom: 8 }}>Links shared</div>
         {l.shares.map(s => <div key={s.token} className="minirow"><Icon name="link" /><span style={{ flex: 1 }}>{s.unit_no || 'Project page'}</span><span className="muted"><Icon name="eye" style={{ width: 14, height: 14, verticalAlign: -2 }} /> {s.views} views{s.last_viewed ? ` · last ${ago(s.last_viewed)} ago` : ''}</span></div>)}</div>}
 
+      <div>
+        <div className="eyebrow" style={{ marginBottom: 8 }}>Documents</div>
+        {l.documents?.map(document => <a key={document.id} className="minirow" href={document.url} target="_blank" rel="noreferrer"><Icon name="file" /><span style={{ flex: 1 }}>{document.title}</span><Icon name="download" /></a>)}
+        <label className="btn sm" style={{ cursor: documentsBusy ? 'wait' : 'pointer' }}><Icon name="upload" />{documentsBusy ? 'Uploading…' : 'Upload documents'}<input type="file" accept="application/pdf,image/*" multiple disabled={documentsBusy} onChange={uploadDocuments} style={{ display: 'none' }} /></label>
+      </div>
       <div>
         <div className="eyebrow" style={{ marginBottom: 8 }}>Activity</div>
         <div className="noteform"><textarea className="textarea" rows={2} placeholder="What happened? e.g. Called, wants park-facing 3 BHK" value={note} onChange={e => setNote(e.target.value)} aria-label="Note" />

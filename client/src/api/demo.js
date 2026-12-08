@@ -7,6 +7,8 @@ import { SAMPLE } from '../demo/media.js';
 const S = buildSeed();
 let n = 1;
 const nid = p => `${p}_${n++}`;
+let leadNumberCounter = 1;
+const nextLeadNumber = () => `NIV-L-${String(leadNumberCounter++).padStart(6, '0')}`;
 const now = () => new Date().toISOString();
 const clone = x => JSON.parse(JSON.stringify(x));
 const err = (status, message) => Object.assign(new Error(message), { status });
@@ -22,9 +24,13 @@ const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entrie
 org.settings = merge(DEF, S.org.settings);
 
 const users = S.users.map(u => ({ ...u, active: true, created_at: S.ago(200), last_login: S.ago(0.1) }));
-const teams = ['admin', 'sales', 'broker', 'maintenance'].map(role => ({ id: nid('team'), role, name: `Existing ${role[0].toUpperCase() + role.slice(1)} Team`, created_at: now() }));
+const teams = ['admin', 'sales', 'broker', 'maintenance', 'staff'].map(role => ({ id: nid('team'), role, name: `Existing ${role[0].toUpperCase() + role.slice(1)} Team`, created_at: now() }));
 users.forEach(user => { user.team_id = teams.find(team => team.role === user.role)?.id || null; });
 const teamMemberHistory = [];
+const hrAttendance = [];
+const hrAppraisals = [];
+const hrToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+const financePlans = [], financeLoans = [], financeInstallments = [], financePayments = [], financeDocuments = [];
 const U = id => users.find(u => u.id === id);
 const media = f => `/uploads/sample/${f}`;
 const projects = [], types = [], towers = [], units = [], mediaRows = [], updates = [];
@@ -64,14 +70,61 @@ for (const b of S.bookings) {
 const leads = S.leads.map((l, i) => {
   const fAt = i === 0 ? new Date(Date.now() + 2 * 3600e3).toISOString() : i === 1 ? new Date(Date.now() + 26 * 3600e3).toISOString() : i === 2 ? new Date(Date.now() - 5 * 3600e3).toISOString() : null;
   return {
-    id: l.id, org_id: 'org', project_id: l.project, name: l.name, phone: l.phone, email: null, source: l.source, source_ref: null, stage: l.stage, temperature: l.temperature,
+    id: l.id, lead_number: nextLeadNumber(), org_id: 'org', project_id: l.project, name: l.name, phone: l.phone, email: null, source: l.source, source_ref: null, stage: l.stage, temperature: l.temperature,
     budget: l.budget, config_pref: l.config_pref, purpose: l.purpose, timeline: l.timeline, ai_summary: l.ai_summary, notes: null, assigned_to: l.assigned, assigned_at: l.assigned ? S.ago(l.days_ago) : null,
     first_touch_at: l.assigned && l.stage !== 'qualified' ? S.ago(l.days_ago) : null, broker_id: l.broker, unit_id: l.unit, lost_reason: l.lost_reason, reassign_count: 0,
     followup_at: fAt, followup_type: fAt ? (i === 1 ? 'whatsapp' : 'call') : null, followup_note: fAt ? (i === 0 ? 'Discuss 3 BHK corner pricing' : i === 1 ? 'Send updated brochure' : 'Call back to check bank loan approval') : null,
     created_at: S.ago(l.days_ago), updated_at: S.ago(l.days_ago)
   };
 });
+for (const booking of bookings) {
+  const customer = U(booking.customer_id);
+  let lead = leads.find(row => row.phone === customer?.phone && row.project_id === UN(booking.unit_id)?.project_id);
+  if (!lead) {
+    lead = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: UN(booking.unit_id).project_id,
+      unit_id: booking.unit_id, name: customer?.name || 'Buyer', phone: customer?.phone || null, email: customer?.email || null,
+      source: 'walk_in', stage: 'booked', temperature: 'warm', assigned_to: booking.sold_by, broker_id: booking.broker_id,
+      created_at: booking.created_at, updated_at: booking.created_at };
+    leads.push(lead);
+  }
+  booking.lead_id = lead.id;
+}
+// A sample builder-financed flat makes the Finance dashboard and customer EMI portal useful immediately in demo mode.
+const demoFinanceBooking = bookings.find(booking => booking.customer_id === 'c0' && Number(booking.deal_value) > 0);
+if (demoFinanceBooking) {
+  const plan = { id: nid('fplan'), name: '12 month builder finance', months: 12, annual_rate: 12,
+    down_payment_pct: 20, late_fee_flat: 500, active: true, created_at: now() };
+  financePlans.push(plan);
+  const sale = Math.round(Number(demoFinanceBooking.deal_value) * 100), down = Math.round(sale * 0.2);
+  const principal = sale - down, interest = Math.round(principal * 0.12);
+  const firstDue = new Date(Date.now() - 35 * 864e5).toISOString().slice(0,10);
+  const customer = U('c0');
+  const loan = { id: nid('floan'), booking_id: demoFinanceBooking.id, customer_id: customer.id, plan_id: plan.id,
+    plan_name: plan.name, applicant_name: customer.name, applicant_phone: customer.phone, applicant_email: customer.email,
+    applicant: { pan: 'ABCDE1234F', aadhaar: '123456789012', address: 'Demo address, Jaipur', monthly_income: 85000,
+      bank_name: 'Demo Bank', bank_account: '123456789012', bank_ifsc: 'DEMO0123456' }, whatsapp_consent: false,
+    sale_value: sale/100, down_payment: down/100, principal: principal/100, annual_rate: plan.annual_rate,
+    months: plan.months, total_interest: interest/100, total_due: (principal+interest)/100,
+    late_fee_flat: plan.late_fee_flat, first_due_date: firstDue, status: 'active', created_at: now() };
+  financeLoans.push(loan);
+  let pcAssigned = 0, icAssigned = 0;
+  for (let i = 0; i < plan.months; i += 1) {
+    const pc = i === plan.months-1 ? principal-pcAssigned : Math.floor(principal/plan.months);
+    const ic = i === plan.months-1 ? interest-icAssigned : Math.floor(interest/plan.months);
+    pcAssigned += pc; icAssigned += ic;
+    const start = new Date(`${firstDue}T00:00:00Z`), monthIndex = start.getUTCMonth()+i;
+    const year = start.getUTCFullYear()+Math.floor(monthIndex/12), month = monthIndex%12;
+    const day = Math.min(start.getUTCDate(),new Date(Date.UTC(year,month+1,0)).getUTCDate());
+    financeInstallments.push({ id: nid('femi'), loan_id: loan.id, installment_no: i+1,
+      due_date: new Date(Date.UTC(year,month,day)).toISOString().slice(0,10),
+      principal_due: pc/100, interest_due: ic/100, amount_due: (pc+ic)/100 });
+  }
+  const paidPart = financeInstallments.find(part => part.loan_id === loan.id && part.installment_no === 1);
+  financePayments.push({ id: nid('fpay'), installment_id: paidPart.id, amount: paidPart.amount_due,
+    late_fee: 0, paid_on: new Date(Date.now() - 25 * 864e5).toISOString().slice(0,10), mode: 'UPI', reference: 'DEMO-EMI-001' });
+}
 const events = [];
+const leadDocuments = [];
 const SRC = { leadsathi: 'From LeadSathi AI (WhatsApp)', share_link: 'Enquired from a shared link', broker: 'Registered by broker', walk_in: 'Walk-in at site office', whatsapp: 'WhatsApp inquiry', manual: 'Added manually' };
 for (const l of leads) {
   events.push({ id: nid('ev'), lead_id: l.id, actor_id: null, kind: 'created', body: SRC[l.source], created_at: l.created_at });
@@ -199,8 +252,14 @@ const leadSignals = l => ({
 const leadRow = l => ({ ...l, assigned_name: U(l.assigned_to)?.name || null, assigned_role: U(l.assigned_to)?.role || null, broker_name: U(l.broker_id)?.name || null, project_name: P(l.project_id)?.name || null,
   ...leadSignals(l), unit_no: UN(l.unit_id)?.unit_no || null, next_visit: visits.filter(v => v.lead_id === l.id && v.status === 'scheduled').sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at))[0]?.scheduled_at || null });
 const scopeLeads = () => leads.filter(l => me.role === 'admin' || (me.role === 'sales' && l.assigned_to === me.id) || (me.role === 'broker' && (l.assigned_to === me.id || l.broker_id === me.id)));
-const bookingRow = b => { const u = UN(b.unit_id), c = U(b.customer_id); return { ...b, unit_no: u.unit_no, project_name: P(u.project_id).name, customer_name: c?.name, customer_phone: c?.phone, customer_email: c?.email,
+const bookingRow = b => { const u = UN(b.unit_id), c = U(b.customer_id); return { ...b, lead_number: leads.find(l => l.id === b.lead_id)?.lead_number, unit_no: u.unit_no, project_name: P(u.project_id).name, customer_name: c?.name, customer_phone: c?.phone, customer_email: c?.email,
   sold_by_name: U(b.sold_by)?.name || null, broker_name: U(b.broker_id)?.name || null, paid: payments.filter(p => p.booking_id === b.id).reduce((s, p) => s + p.amount, 0) }; };
+const historyFor = leadId => ({
+  events: events.filter(e => e.lead_id === leadId).map(e => ({ ...e, actor: U(e.actor_id)?.name })),
+  visits: visits.filter(v => v.lead_id === leadId).map(v => ({ ...v, project_name: P(v.project_id)?.name, agent: U(v.agent_id)?.name })),
+  messages: chatMsgs.filter(m => chats.some(c => c.id === m.chat_id && c.lead_id === leadId)),
+  documents: leadDocuments.filter(d => d.lead_id === leadId),
+});
 const unitRow = u => { const t = T(u.unit_type_id), tw = towers.find(x => x.id === u.tower_id), p = P(u.project_id), b = bookings.find(x => x.unit_id === u.id && x.status !== 'cancelled'), cs = priceOf(u);
   return { ...u, type_name: t?.name, bhk: t?.bhk, carpet_sqft: t?.carpet_sqft, builtup_sqft: t?.builtup_sqft, super_sqft: t?.super_sqft, floorplan_url: t?.floorplan_url, tower: tw?.name, project_name: p.name, rate_sqft: p.rate_sqft,
     hold_by_name: U(u.hold_by)?.name || null, booking_id: b?.id || null, sold_by_name: U(b?.sold_by)?.name || null, broker_name: U(b?.broker_id)?.name || null, booking_date: b?.booking_date || null,
@@ -212,6 +271,7 @@ const ticketRow = t => { const u = UN(t.unit_id), c = U(t.customer_id); return {
 const routes = [];
 const on = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/?]+)') + '(?:\\?.*)?$'), fn });
 const need = (...roles) => { if (!roles.includes(me.role)) throw err(403, 'You do not have access to this'); };
+const needModule = module => { if (me.role !== 'admin' && me.profile?.module_access?.[module] !== true) throw err(403, 'You do not have access to this module'); };
 
 on('GET', '/api/me', () => ({ user: { ...clone(me), whatsapp: waNumbers.find(w => w.user_id === me.id) || null }, org: clone({ ...org, bridge_secret: undefined }), publicUrl: location.origin }));
 on('PATCH', '/api/me/profile', (_, b) => { if (b.availability) me.profile.availability = b.availability; if (b.ai_twin) me.profile.ai_twin = { ...me.profile.ai_twin, ...b.ai_twin }; return clone(me); });
@@ -260,26 +320,235 @@ on('POST', '/api/notifications/read', () => { notifications.forEach(x => { if (x
 
 // team
 on('GET', '/api/teams', () => { need('admin'); return clone(teams.map(team => ({ ...team, member_count: users.filter(user => user.team_id === team.id).length }))); });
-on('POST', '/api/teams', (_, body) => { need('admin'); if (!['admin', 'sales', 'broker', 'maintenance'].includes(body.role) || !body.name?.trim()) throw err(400, 'Choose a team role and name'); if (teams.some(team => team.role === body.role && team.name.toLowerCase() === body.name.trim().toLowerCase())) throw err(409, 'A team with this name already exists for this role'); const team = { id: nid('team'), role: body.role, name: body.name.trim(), created_at: now() }; teams.push(team); return { ...clone(team), member_count: 0 }; });
+on('POST', '/api/teams', (_, body) => { need('admin'); if (!['admin', 'sales', 'broker', 'maintenance', 'staff'].includes(body.role) || !body.name?.trim()) throw err(400, 'Choose a team role and name'); if (teams.some(team => team.role === body.role && team.name.toLowerCase() === body.name.trim().toLowerCase())) throw err(409, 'A team with this name already exists for this role'); const team = { id: nid('team'), role: body.role, name: body.name.trim(), created_at: now() }; teams.push(team); return { ...clone(team), member_count: 0 }; });
 on('GET', '/api/team/:id/history', params => { need('admin'); if (!U(params.id)) throw err(404, 'Team member not found'); return clone(teamMemberHistory.filter(entry => entry.user_id === params.id).sort((a, b) => b.changed_at.localeCompare(a.changed_at))); });
 on('GET', '/api/team', q => {
   if (me.role !== 'admin' && q.role !== 'sales') throw err(403, 'Admins only');
   return clone(users.filter(u => !q.role || u.role === q.role).map(u => ({ ...u, whatsapp: waNumbers.find(w => w.user_id === u.id)?.display || null,
     open_leads: leads.filter(l => l.assigned_to === u.id && !['booked', 'lost'].includes(l.stage)).length,
-    units_sold: bookings.filter(b => (b.sold_by === u.id || b.broker_id === u.id) && b.status !== 'cancelled').length })));
+    units_sold: bookings.filter(b => (b.sold_by === u.id || b.broker_id === u.id) && b.status !== 'cancelled').length,
+    properties: u.role === 'customer' ? bookings.filter(b => b.customer_id === u.id && b.status !== 'cancelled').map(b => ({
+      booking_id: b.id, project_id: UN(b.unit_id).project_id, project_name: P(UN(b.unit_id).project_id).name,
+      unit_id: b.unit_id, unit_no: UN(b.unit_id).unit_no, possession_date: b.possession_date || null,
+      lead_number: leads.find(l => l.id === b.lead_id)?.lead_number, booking_origin: b.booking_origin || 'sale',
+    })) : [] })));
 });
 on('POST', '/api/team', (_, b) => {
   need('admin');
-  if (!['admin', 'sales', 'broker', 'maintenance'].includes(b.role)) throw err(400, 'Pick a staff role');
+  if (!['admin', 'sales', 'broker', 'maintenance', 'staff'].includes(b.role)) throw err(400, 'Pick a staff role');
   if (!teams.some(team => team.id === b.team_id && team.role === b.role)) throw err(400, 'Choose a team for this person');
   if (!b.name || !b.email) throw err(400, 'Name and email are required');
   if (users.some(u => u.email.toLowerCase() === b.email.toLowerCase())) throw err(409, 'This email is already registered');
   const defaults = b.role === 'sales' ? { salary: 25000, incentive: { type: 'percent', value: 0.25 }, target_units: 2, availability: 'available', ai_twin: { mode: 'away', reply_after_min: 5 } } : b.role === 'broker' ? { commission: { type: 'percent', value: 2 }, firm: '' } : {};
-  const u = { id: nid('u'), role: b.role, team_id: b.team_id, name: b.name, email: b.email, phone: b.phone || '', profile: { ...defaults, ...(b.profile || {}) }, active: true, created_at: now() };
+  const u = { id: nid('u'), role: b.role, team_id: b.team_id, name: b.name, email: b.email, phone: b.phone || '', profile: { ...defaults, ...(b.profile || {}) }, active: true, created_at: now(), joining_date: hrToday() };
   users.push(u); return { ...clone(u), temp_password: 'Nv' + Math.random().toString(36).slice(2, 8) };
 });
-on('PATCH', '/api/team/:id', (p, b) => { need('admin'); const u = U(p.id); if (!u) throw err(404, 'Not found'); if (b.team_id && !teams.some(team => team.id === b.team_id && team.role === u.role)) throw err(400, 'Choose a team matching this person’s role'); const nextProfile = merge(u.profile, b.profile || {}); for (const field of ['salary', 'incentive', 'commission', 'target_units']) { const oldValue = u.profile?.[field] ?? null; const newValue = nextProfile?.[field] ?? null; if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) teamMemberHistory.push({ id: nid('history'), user_id: u.id, field, old_value: oldValue, new_value: newValue, changed_by_name: me.name, changed_at: now() }); } Object.assign(u, { team_id: b.team_id ?? u.team_id, name: b.name ?? u.name, email: b.email ?? u.email, phone: b.phone ?? u.phone, active: b.active ?? u.active, profile: nextProfile }); return clone(u); });
+on('PATCH', '/api/team/:id', (p, b) => {
+  need('admin'); const u = U(p.id); if (!u) throw err(404, 'Not found');
+  if (b.team_id && !teams.some(team => team.id === b.team_id && team.role === u.role)) throw err(400, 'Choose a team matching this person’s role');
+  const nextProfile = merge(u.profile, b.profile || {});
+  for (const field of ['salary', 'incentive', 'commission', 'target_units']) {
+    const oldValue = u.profile?.[field] ?? null, newValue = nextProfile?.[field] ?? null;
+    if (JSON.stringify(oldValue) === JSON.stringify(newValue)) continue;
+    teamMemberHistory.push({ id: nid('history'), user_id: u.id, field, old_value: oldValue, new_value: newValue, changed_by_name: me.name, changed_at: now() });
+    if (field === 'salary' && u.role !== 'customer') {
+      const oldSalary = Number(oldValue || 0), newSalary = Number(newValue || 0);
+      hrAppraisals.push({ id: nid('appraisal'), user_id: u.id, appraisal_date: hrToday(), old_salary: oldSalary, new_salary: newSalary,
+        increase_amount: newSalary - oldSalary, increase_percent: oldSalary ? Math.round((newSalary - oldSalary) * 10000 / oldSalary) / 100 : null,
+        changed_by_name: me.name, created_at: now() });
+    }
+  }
+  Object.assign(u, { team_id: b.team_id ?? u.team_id, name: b.name ?? u.name, email: b.email ?? u.email,
+    phone: b.phone ?? u.phone, active: b.active ?? u.active, profile: nextProfile });
+  return clone(u);
+});
 on('POST', '/api/team/:id/reset-password', () => { need('admin'); return { temp_password: 'Nv' + Math.random().toString(36).slice(2, 8) }; });
+on('PATCH', '/api/team/:id/module-access', (p, b) => { need('admin'); const user = U(p.id); if (!user || user.role === 'customer') throw err(404, 'Staff member not found'); if (Object.keys(b).some(key => !['hr','finance'].includes(key)) || Object.values(b).some(value => typeof value !== 'boolean')) throw err(400, 'Choose valid module access'); user.profile.module_access = { ...(user.profile.module_access || {}), ...b }; return { id: user.id, module_access: clone(user.profile.module_access) }; });
+on('GET', '/api/hr', () => {
+  needModule('hr');
+  const staff = users.filter(user => user.role !== 'customer').map(user => ({ id: user.id, name: user.name, role: user.role,
+    team_id: user.team_id, team_name: teams.find(team => team.id === user.team_id)?.name || null,
+    phone: user.phone, email: user.email, active: user.active, joining_date: user.joining_date || user.created_at.slice(0, 10),
+    department: user.profile?.department || null, salary: user.profile?.salary || 0,
+    last_appraisal_date: hrAppraisals.filter(row => row.user_id === user.id).sort((a, b) => b.appraisal_date.localeCompare(a.appraisal_date))[0]?.appraisal_date || null }));
+  return clone({ staff, today: hrToday(), summary: { people: staff.filter(user => user.active).length,
+    present_today: hrAttendance.filter(row => row.day === hrToday() && row.status === 'present' && U(row.user_id)?.active).length,
+    monthly_salary: staff.filter(user => user.active).reduce((sum, user) => sum + Number(user.salary), 0) } });
+});
+on('GET', '/api/hr/attendance', q => { needModule('hr'); const month = q.month || hrToday().slice(0, 7); return clone(hrAttendance.filter(row => row.day.startsWith(month) && (!q.user_id || row.user_id === q.user_id))); });
+on('PUT', '/api/hr/attendance/:id/:day', (p, b) => {
+  need('admin'); const user = U(p.id); if (!user || user.role === 'customer') throw err(404, 'Staff member not found');
+  if (!['present', 'absent', 'half_day', 'leave'].includes(b.status)) throw err(400, 'Choose an attendance status');
+  if (p.day < (user.joining_date || user.created_at.slice(0, 10))) throw err(400, 'Attendance date is before joining date');
+  if (p.day > hrToday() && b.status !== 'leave') throw err(400, 'Future attendance can only be marked as leave');
+  if (!user.active && p.day >= hrToday()) throw err(409, 'Reactivate this staff member before marking current attendance');
+  let row = hrAttendance.find(item => item.user_id === user.id && item.day === p.day);
+  if (!row) { row = { id: nid('attendance'), user_id: user.id, day: p.day }; hrAttendance.push(row); }
+  Object.assign(row, { status: b.status, marked_by_name: me.name, updated_at: now() }); return clone(row);
+});
+on('PATCH', '/api/hr/staff/:id', (p, b) => {
+  need('admin'); const user = U(p.id); if (!user || user.role === 'customer') throw err(404, 'Staff member not found');
+  if (b.joining_date) user.joining_date = b.joining_date;
+  if (b.department) user.profile.department = b.department;
+  if (b.active !== undefined) user.active = b.active;
+  return { id: user.id, name: user.name, role: user.role, joining_date: user.joining_date, department: user.profile.department, active: user.active };
+});
+on('GET', '/api/hr/appraisals/:id', p => { needModule('hr'); const user = U(p.id); if (!user || user.role === 'customer') throw err(404, 'Staff member not found'); return clone(hrAppraisals.filter(row => row.user_id === user.id).sort((a, b) => b.appraisal_date.localeCompare(a.appraisal_date))); });
+on('POST', '/api/hr/appraisals/:id', (p, b) => {
+  need('admin'); const user = U(p.id); if (!user || user.role === 'customer') throw err(404, 'Staff member not found');
+  const oldSalary = Number(user.profile.salary || 0), newSalary = Number(b.new_salary);
+  if (!Number.isFinite(newSalary) || newSalary < 0 || newSalary === oldSalary || !b.appraisal_date) throw err(400, 'Enter a different valid salary and appraisal date');
+  if (b.appraisal_date > hrToday()) throw err(400, 'Appraisal date cannot be in the future');
+  if (hrAppraisals.some(row => row.user_id === user.id && row.appraisal_date > b.appraisal_date)) throw err(409, 'Appraisal date must follow the latest appraisal');
+  const row = { id: nid('appraisal'), user_id: user.id, appraisal_date: b.appraisal_date, old_salary: oldSalary, new_salary: newSalary,
+    increase_amount: newSalary - oldSalary, increase_percent: oldSalary ? Math.round((newSalary - oldSalary) * 10000 / oldSalary) / 100 : null,
+    changed_by_name: me.name, created_at: now() };
+  hrAppraisals.push(row); user.profile.salary = newSalary;
+  teamMemberHistory.push({ id: nid('history'), user_id: user.id, field: 'salary', old_value: oldSalary, new_value: newSalary, changed_by_name: me.name, changed_at: now() });
+  return clone(row);
+});
+const financeRows = () => financeLoans.map(loan => {
+  const booking = bookings.find(row => row.id === loan.booking_id), unit = UN(booking.unit_id);
+  const parts = financeInstallments.filter(row => row.loan_id === loan.id);
+  const collected = financePayments.filter(row => parts.some(part => part.id === row.installment_id)).reduce((sum,row) => sum + Number(row.amount),0);
+  const unpaid = parts.filter(part => !financePayments.some(payment => payment.installment_id === part.id));
+  return { ...loan, unit_no: unit.unit_no, project_name: P(unit.project_id).name,
+    lead_number: leads.find(row => row.id === booking.lead_id)?.lead_number,
+    collected, pending: unpaid.reduce((sum,row) => sum + Number(row.amount_due),0),
+    overdue_count: unpaid.filter(row => row.due_date < hrToday()).length };
+});
+const financeDetail = id => {
+  const loan = financeRows().find(row => row.id === id);
+  if (!loan) throw err(404, 'Finance record not found');
+  const canSeeAll = me.role === 'admin' || me.profile?.module_access?.finance === true;
+  if (!canSeeAll && !(me.role === 'customer' && loan.customer_id === me.id)) throw err(403, 'No access to this loan');
+  const { applicant, ...safe } = loan;
+  return clone({ ...safe, ...(canSeeAll ? { applicant } : {}),
+    installments: financeInstallments.filter(row => row.loan_id === id).map(row => {
+      const payment = financePayments.find(item => item.installment_id === row.id);
+      return { ...row, payment_id: payment?.id || null, amount_paid: payment?.amount || null,
+        late_fee: payment?.late_fee || 0, paid_on: payment?.paid_on || null, mode: payment?.mode || null,
+        reference: payment?.reference || null, status: payment ? 'paid' : row.due_date < hrToday() ? 'overdue' : 'pending' };
+    }), documents: financeDocuments.filter(row => row.loan_id === id) });
+};
+on('GET', '/api/finance/plans', () => { needModule('finance'); return clone(financePlans); });
+on('POST', '/api/finance/plans', (_, b) => { need('admin'); if (!b.name?.trim() || Number(b.months) < 1 || Number(b.months) > 360) throw err(400, 'Enter a valid EMI plan'); const plan = { id: nid('fplan'), name: b.name.trim(), months: Number(b.months), annual_rate: Number(b.annual_rate), down_payment_pct: Number(b.down_payment_pct), late_fee_flat: Number(b.late_fee_flat || 0), active: true, created_at: now() }; financePlans.push(plan); return clone(plan); });
+on('PATCH', '/api/finance/plans/:id', (p, b) => { need('admin'); const plan = financePlans.find(row => row.id === p.id); if (!plan) throw err(404, 'Plan not found'); plan.active = !!b.active; return clone(plan); });
+on('GET', '/api/finance/bookings', () => { needModule('finance'); return clone(bookings.filter(b => b.status !== 'cancelled' && (b.booking_origin || 'sale') === 'sale' && Number(b.deal_value) > 0 && !financeLoans.some(loan => loan.booking_id === b.id)).map(b => ({
+  id: b.id, deal_value: b.deal_value, booking_date: b.booking_date, customer_id: b.customer_id,
+  unit_no: UN(b.unit_id).unit_no, project_name: P(UN(b.unit_id).project_id).name,
+  lead_number: leads.find(lead => lead.id === b.lead_id)?.lead_number,
+  customer_name: U(b.customer_id)?.name || '', customer_email: U(b.customer_id)?.email || '' }))); });
+on('GET', '/api/finance', () => { needModule('finance'); const loans = financeRows(); return clone({ loans,
+  summary: { total_given: loans.reduce((sum,row) => sum + Number(row.principal),0),
+    total_collected: loans.reduce((sum,row) => sum + Number(row.collected),0),
+    total_pending: loans.reduce((sum,row) => sum + Number(row.pending),0),
+    overdue_customers: loans.filter(row => row.overdue_count > 0) } }); });
+on('GET', '/api/finance/mine', () => { need('customer'); return financeLoans.filter(row => row.customer_id === me.id).map(row => financeDetail(row.id)); });
+on('GET', '/api/finance/loans/:id', p => financeDetail(p.id));
+on('POST', '/api/finance/loans', (_, b) => {
+  need('admin'); const booking = bookings.find(row => row.id === b.booking_id), plan = financePlans.find(row => row.id === b.plan_id && row.active);
+  if (!booking || booking.status === 'cancelled' || (booking.booking_origin || 'sale') !== 'sale' || Number(booking.deal_value) <= 0) throw err(409, 'Finance requires a recorded property sale');
+  if (!plan) throw err(404, 'Active EMI plan not found');
+  if (financeLoans.some(row => row.booking_id === booking.id)) throw err(409, 'This booking already has a finance plan');
+  if (!b.name || !b.phone || !b.email || !b.pan || !b.aadhaar || !b.address || !b.monthly_income || !b.bank_name || !b.bank_account || !b.bank_ifsc) throw err(400, 'Complete all customer details');
+  if (b.first_due_date < booking.booking_date) throw err(400, 'First EMI date cannot be before booking');
+  let customer = U(booking.customer_id), fresh = false;
+  if (customer && customer.email.toLowerCase() !== b.email.toLowerCase()) throw err(409, 'Use the buyer login email already linked to this booking');
+  if (!customer) {
+    customer = users.find(user => user.email.toLowerCase() === b.email.toLowerCase());
+    if (customer && customer.role !== 'customer') throw err(409, 'This email belongs to staff');
+    if (!customer) { customer = { id: nid('u'), role: 'customer', name: b.name, email: b.email, phone: norm(b.phone), profile: {}, active: true, created_at: now(), must_change_password: true }; users.push(customer); fresh = true; }
+    booking.customer_id = customer.id;
+  }
+  const sale = Math.round(Number(booking.deal_value)*100), down = Math.round(sale*Number(plan.down_payment_pct)/100);
+  const principal = sale-down, interest = Math.round(principal*Number(plan.annual_rate)*Number(plan.months)/1200);
+  const loan = { id: nid('floan'), booking_id: booking.id, customer_id: customer.id, plan_id: plan.id, plan_name: plan.name,
+    applicant_name: b.name, applicant_phone: norm(b.phone), applicant_email: b.email,
+    applicant: { pan: b.pan, aadhaar: b.aadhaar, address: b.address, monthly_income: b.monthly_income, bank_name: b.bank_name, bank_account: b.bank_account, bank_ifsc: b.bank_ifsc },
+    whatsapp_consent: !!b.whatsapp_consent, sale_value: sale/100, down_payment: down/100, principal: principal/100,
+    annual_rate: plan.annual_rate, months: plan.months, total_interest: interest/100, total_due: (principal+interest)/100,
+    late_fee_flat: plan.late_fee_flat, first_due_date: b.first_due_date, status: 'active', created_at: now() };
+  financeLoans.push(loan);
+  let assignedPrincipal = 0, assignedInterest = 0;
+  for (let i = 0; i < plan.months; i += 1) {
+    const pc = i === plan.months-1 ? principal-assignedPrincipal : Math.floor(principal/plan.months);
+    const ic = i === plan.months-1 ? interest-assignedInterest : Math.floor(interest/plan.months);
+    assignedPrincipal += pc; assignedInterest += ic;
+    const first = new Date(`${b.first_due_date}T00:00:00Z`), monthIndex = first.getUTCMonth()+i;
+    const year = first.getUTCFullYear()+Math.floor(monthIndex/12), month = monthIndex%12;
+    const day = Math.min(first.getUTCDate(),new Date(Date.UTC(year,month+1,0)).getUTCDate());
+    financeInstallments.push({ id: nid('femi'), loan_id: loan.id, installment_no: i+1,
+      due_date: new Date(Date.UTC(year,month,day)).toISOString().slice(0,10), principal_due: pc/100, interest_due: ic/100, amount_due: (pc+ic)/100 });
+  }
+  return { id: loan.id, booking_id: booking.id, customer_id: customer.id, principal: loan.principal, total_due: loan.total_due,
+    first_due_date: b.first_due_date, status: loan.status, lead_number: leads.find(row => row.id === booking.lead_id)?.lead_number,
+    unit_no: UN(booking.unit_id).unit_no, customer_login: fresh ? { email: customer.email, temp_password: 'Nv'+Math.random().toString(36).slice(2,12) } : null };
+});
+on('POST', '/api/finance/installments/:id/pay', (p, b) => { need('admin'); const part = financeInstallments.find(row => row.id === p.id); if (!part) throw err(404, 'Installment not found'); if (financePayments.some(row => row.installment_id === p.id)) throw err(409, 'This EMI is already paid'); const loan = financeLoans.find(row => row.id === part.loan_id); const lateFee = Number(b.late_fee ?? (b.paid_on > part.due_date ? loan.late_fee_flat : 0)); const payment = { id: nid('fpay'), installment_id: part.id, amount: Number(part.amount_due)+lateFee, late_fee: lateFee, paid_on: b.paid_on || hrToday(), mode: b.mode, reference: b.reference || null }; financePayments.push(payment); if (financeInstallments.filter(row => row.loan_id === loan.id).every(row => financePayments.some(pay => pay.installment_id === row.id))) loan.status = 'closed'; return clone({ ...payment, loan_id: loan.id, customer_id: loan.customer_id }); });
+on('POST', '/api/finance/loans/:id/documents', (p, b) => { need('admin'); if (!financeLoans.some(row => row.id === p.id)) throw err(404, 'Loan not found'); const files = b.getAll('files'); const rows = files.map(file => { const row = { id: nid('fdoc'), loan_id: p.id, payment_id: b.get('payment_id') || null, category: b.get('category') || 'other', title: file.name, file_name: file.name, mime_type: file.type, size_bytes: file.size, created_at: now(), url: URL.createObjectURL(file) }; financeDocuments.push(row); return row; }); return clone(rows); });
+on('POST', '/api/homeowners', (_, b) => {
+  need('admin');
+  const unit = UN(b.unit_id), project = P(b.project_id), ownerPhone = norm(b.phone);
+  if (!b.name?.trim() || !b.email?.trim() || ownerPhone.length < 10 || !project || !unit || unit.project_id !== project.id || !/^\d{4}-\d{2}-\d{2}$/.test(b.possession_date || '')) throw err(400, 'Enter the owner, project, flat and possession date');
+  if (unit.status === 'hold') throw err(409, 'Release the unit hold before adding a home owner');
+  let booking = bookings.find(row => row.unit_id === unit.id && row.status !== 'cancelled');
+  if (booking?.customer_id) throw err(409, 'This flat already has a home owner');
+  let lead = booking ? leads.find(row => row.id === booking.lead_id) : null;
+  if (booking && b.lead_number && lead?.lead_number !== b.lead_number.toUpperCase()) throw err(409, 'The flat is already linked to a different Lead Number');
+  if (!lead && b.lead_number) {
+    lead = leads.find(row => row.lead_number === b.lead_number.toUpperCase());
+    if (!lead) throw err(404, 'Lead Number not found');
+  }
+  if (lead?.project_id && lead.project_id !== project.id) throw err(400, 'Lead Number belongs to another project');
+  if (!lead) {
+    const matches = leads.filter(row => row.phone === ownerPhone && (!row.project_id || row.project_id === project.id));
+    if (matches.length > 1) throw err(409, 'More than one lead has this phone. Enter the Lead Number');
+    if (matches[0] && matches[0].email?.toLowerCase() !== b.email.toLowerCase() && matches[0].name?.trim().toLowerCase() !== b.name.trim().toLowerCase()) throw err(409, 'This phone belongs to another lead. Enter the Lead Number');
+    lead = matches[0];
+  }
+  if (!lead) { lead = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: project.id, name: b.name.trim(), phone: ownerPhone, email: b.email.toLowerCase(), source: 'walk_in', stage: 'booked', temperature: 'warm', created_at: now(), updated_at: now() }; leads.push(lead); }
+  let owner = users.find(user => user.email.toLowerCase() === b.email.toLowerCase());
+  if (owner && owner.role !== 'customer') throw err(409, 'This email belongs to a staff account');
+  const fresh = !owner;
+  if (owner) Object.assign(owner, { name: b.name.trim(), phone: ownerPhone, active: true });
+  else { owner = { id: nid('u'), org_id: 'org', role: 'customer', team_id: null, name: b.name.trim(), phone: ownerPhone, email: b.email.toLowerCase(), profile: {}, active: true, must_change_password: true, created_at: now() }; users.push(owner); }
+  const takenPossession = b.possession_date <= new Date().toISOString().slice(0, 10);
+  if (booking) { booking.customer_id = owner.id; booking.possession_date = b.possession_date; }
+  else { booking = { id: nid('bk'), org_id: 'org', unit_id: unit.id, lead_id: lead.id, customer_id: owner.id, sold_by: null, broker_id: null, deal_value: 0, discount: 0, booking_amount: 0, booking_date: b.possession_date, status: takenPossession ? 'possession' : 'booked', schedule: [], possession_date: b.possession_date, booking_origin: 'home_owner', notes: 'Imported home ownership; sale amount not recorded', created_at: now() }; bookings.push(booking); unit.status = takenPossession ? 'sold' : 'booked'; }
+  lead.stage = 'booked'; lead.unit_id = unit.id;
+  log(lead.id, me.id, 'stage', `Home owner ${owner.name} linked to ${unit.unit_no}`);
+  return { id: owner.id, name: owner.name, phone: owner.phone, email: owner.email, active: owner.active,
+    project_id: project.id, unit_id: unit.id, unit_no: unit.unit_no, possession_date: b.possession_date,
+    booking_id: booking.id, booking_origin: booking.booking_origin || 'sale', lead_number: lead.lead_number,
+    temp_password: fresh ? 'Nv' + Math.random().toString(36).slice(2, 10) : null };
+});
+on('PATCH', '/api/homeowners/:id', (p, b) => {
+  need('admin');
+  const owner = U(p.id);
+  if (!owner || owner.role !== 'customer') throw err(404, 'Home owner not found');
+  if (b.email && users.some(user => user.id !== owner.id && user.email.toLowerCase() === b.email.toLowerCase())) throw err(409, 'An account with this email already exists');
+  const property = b.booking_id ? bookings.find(row => row.id === b.booking_id && row.customer_id === owner.id) : null;
+  if (b.possession_date && !property) throw err(404, 'Home owner property not found');
+  if (b.unit_id && property && b.unit_id !== property.unit_id) {
+    if (property.booking_origin !== 'home_owner') throw err(409, 'Recorded sales cannot be moved from the home owner form');
+    const nextUnit = UN(b.unit_id);
+    if (!nextUnit || nextUnit.project_id !== b.project_id) throw err(400, 'Choose a unit in this project');
+    if (nextUnit.status === 'hold' || bookings.some(row => row.unit_id === nextUnit.id && row.status !== 'cancelled')) throw err(409, 'This flat is unavailable');
+    const oldUnit = UN(property.unit_id);
+    if (oldUnit) oldUnit.status = 'available';
+    nextUnit.status = property.status === 'possession' ? 'sold' : 'booked';
+    property.unit_id = nextUnit.id;
+    const lead = leads.find(row => row.id === property.lead_id);
+    if (lead && !bookings.some(row => row.id !== property.id && row.lead_id === lead.id && row.status !== 'cancelled')) {
+      lead.project_id = b.project_id; lead.unit_id = nextUnit.id;
+    }
+  }
+  if (property && b.possession_date) property.possession_date = b.possession_date;
+  Object.assign(owner, { name: b.name ?? owner.name, phone: b.phone ? norm(b.phone) : owner.phone,
+    email: b.email?.toLowerCase() ?? owner.email, active: b.active ?? owner.active });
+  return clone(owner);
+});
 on('PUT', '/api/org', (_, b) => { need('admin'); Object.assign(org, { name: b.name ?? org.name, phone: b.phone ?? org.phone, email: b.email ?? org.email, address: b.address ?? org.address, rera_promoter: b.rera_promoter ?? org.rera_promoter, settings: merge(org.settings, b.settings || {}) }); return clone(org); });
 on('GET', '/api/integrations', () => { need('admin'); return { leadsathi: { webhook_url: `https://nivaas.yourdomain.com/bridge/leadsathi/${org.id}?secret=${org.bridge_secret}` }, whatsapp: { webhook_url: 'https://nivaas.yourdomain.com/webhooks/whatsapp', verify_token: 'nivaas-verify-123', webhook_enabled: false, numbers: waNumbers.map(w => ({ ...w, agent: U(w.user_id)?.name || null })) } }; });
 on('POST', '/api/integrations/whatsapp', (_, b) => { need('admin'); if (!b.phone_number_id || !b.access_token) throw err(400, 'Phone number ID and access token are required'); let w = waNumbers.find(number => number.phone_number_id === b.phone_number_id); if (w) Object.assign(w, { user_id: b.user_id || null, waba_id: b.waba_id || null, display: b.display, access_token: b.access_token }); else { w = { id: nid('wa'), org_id: 'org', user_id: b.user_id || null, phone_number_id: b.phone_number_id, waba_id: b.waba_id || null, display: b.display, access_token: b.access_token }; waNumbers.push(w); } return { id: w.id, display: w.display, phone_number_id: w.phone_number_id, waba_id: w.waba_id, user_id: w.user_id }; });
@@ -397,16 +666,16 @@ on('GET', '/api/leads', q => {
       if (project?.id !== q.project_team) return false;
       if (project.sales_pool?.length ? !project.sales_pool.includes(lead.assigned_to) : assignee?.role !== 'sales') return false;
     }
-    return !q.q || `${lead.name} ${lead.phone}`.toLowerCase().includes(q.q.toLowerCase());
+    return !q.q || `${lead.name} ${lead.phone} ${lead.lead_number}`.toLowerCase().includes(q.q.toLowerCase());
   });
   return clone(filtered.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(leadRow));
 });
 on('GET', '/api/leads/:id', p => {
-  const l = scopeLeads().find(x => x.id === p.id); if (!l) throw err(404, 'Lead not found');
+  const l = scopeLeads().find(x => x.id === p.id || x.lead_number === p.id); if (!l) throw err(404, 'Lead not found');
   return clone({ ...l, events: events.filter(e => e.lead_id === l.id).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(e => ({ ...e, actor: U(e.actor_id)?.name || null })),
     ...leadSignals(l),
     visits: visits.filter(v => v.lead_id === l.id).map(v => ({ ...v, agent: U(v.agent_id)?.name })), chats: chats.filter(c => c.lead_id === l.id).map(c => ({ id: c.id, ai_enabled: c.ai_enabled, display: waNumbers.find(w => w.id === c.wa_number_id)?.display, agent: U(c.agent_id)?.name })),
-    shares: shares.filter(s => s.lead_id === l.id).map(s => ({ ...s, unit_no: UN(s.unit_id)?.unit_no })), assigned: U(l.assigned_to) ? { id: l.assigned_to, name: U(l.assigned_to).name, role: U(l.assigned_to).role, phone: U(l.assigned_to).phone } : null,
+    shares: shares.filter(s => s.lead_id === l.id).map(s => ({ ...s, unit_no: UN(s.unit_id)?.unit_no })), documents: leadDocuments.filter(d => d.lead_id === l.id), assigned: U(l.assigned_to) ? { id: l.assigned_to, name: U(l.assigned_to).name, role: U(l.assigned_to).role, phone: U(l.assigned_to).phone } : null,
     broker: U(l.broker_id) ? { id: l.broker_id, name: U(l.broker_id).name, firm: U(l.broker_id).profile.firm } : null, project: P(l.project_id) ? { id: l.project_id, name: P(l.project_id).name } : null, unit: UN(l.unit_id) ? { id: l.unit_id, unit_no: UN(l.unit_id).unit_no, status: UN(l.unit_id).status } : null });
 });
 on('POST', '/api/leads', (_, b) => {
@@ -414,7 +683,8 @@ on('POST', '/api/leads', (_, b) => {
   const phone = norm(b.phone); if (!b.name || phone.length < 10) throw err(400, 'Name and a valid phone number are required');
   const d = leads.find(l => l.phone === phone && l.stage !== 'lost'); if (d) throw err(409, `This customer is already registered${U(d.broker_id || d.assigned_to) ? ' with ' + U(d.broker_id || d.assigned_to).name : ''}.`);
   const isB = me.role === 'broker';
-  const l = { id: nid('l'), org_id: 'org', project_id: b.project_id || projects[0].id, name: b.name, phone, email: b.email || null, source: isB ? 'broker' : b.source || 'manual', stage: 'contacted', temperature: 'warm', budget: b.budget || null, config_pref: b.config_pref || null,
+  if (b.lead_number) throw err(400, 'Lead Number is assigned automatically');
+  const l = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: b.project_id || projects[0].id, name: b.name, phone, email: b.email || null, source: isB ? 'broker' : b.source || 'manual', stage: 'contacted', temperature: 'warm', budget: b.budget || null, config_pref: b.config_pref || null,
     purpose: b.purpose || null, timeline: b.timeline || null, notes: b.notes || null, ai_summary: null, broker_id: isB ? me.id : null, assigned_to: me.role === 'admin' ? b.assigned_to || null : me.id, assigned_at: now(), first_touch_at: now(), unit_id: null, created_at: now(), updated_at: now() };
   leads.push(l); log(l.id, me.id, 'created', isB ? `Registered by broker ${me.name}` : `Added by ${me.name}`);
   if (me.role === 'admin' && !l.assigned_to && b.auto_assign) assign(l, null, me.id);
@@ -422,6 +692,7 @@ on('POST', '/api/leads', (_, b) => {
 });
 on('PATCH', '/api/leads/:id', (p, b) => {
   const l = scopeLeads().find(x => x.id === p.id); if (!l) throw err(404, 'Lead not found');
+  if (b.lead_number) throw err(400, 'Lead Number cannot be changed');
   const old = l.stage;
   for (const k of ['name', 'email', 'budget', 'config_pref', 'purpose', 'timeline', 'notes', 'stage', 'temperature', 'project_id', 'unit_id', 'lost_reason', 'followup_at', 'followup_type', 'followup_note']) if (b[k] !== undefined) l[k] = b[k];
   if (l.assigned_to === me.id && !l.first_touch_at) l.first_touch_at = now();
@@ -432,9 +703,22 @@ on('PATCH', '/api/leads/:id', (p, b) => {
   return clone(l);
 });
 on('DELETE', '/api/leads/:id', p => {
+  if (bookings.some(b => b.lead_id === p.id)) throw err(409, 'Booked leads cannot be deleted');
   const idx = leads.findIndex(x => x.id === p.id);
   if (idx !== -1) leads.splice(idx, 1);
   return null;
+});
+on('POST', '/api/leads/:id/documents', (p, form) => {
+  const lead = scopeLeads().find(row => row.id === p.id);
+  if (!lead) throw err(404, 'Lead not found');
+  const files = form.getAll('files');
+  if (!files.length) throw err(400, 'Choose at least one document');
+  return files.map(file => {
+    const document = { id: nid('ld'), lead_id: lead.id, title: file.name, file_name: file.name,
+      mime_type: file.type, size_bytes: file.size, created_at: now(), url: URL.createObjectURL(file) };
+    leadDocuments.push(document);
+    return clone(document);
+  });
 });
 on('POST', '/api/leads/:id/assign', (p, b) => { need('admin'); return clone(assign(leads.find(l => l.id === p.id), b.user_id || null, me.id, b.user_id ? 'manual' : 'auto')); });
 on('POST', '/api/leads/:id/events', (p, b) => { if (!b.body) throw err(400, 'Write something'); log(p.id, me.id, b.kind === 'call' ? 'call' : 'note', b.body); const l = leads.find(x => x.id === p.id); if (b.kind === 'call') { l.first_touch_at ||= now(); if (l.stage === 'new') l.stage = 'contacted'; } return null; });
@@ -442,7 +726,7 @@ on('GET', '/api/visits', () => clone(visits.filter(v => scopeLeads().some(l => l
 on('POST', '/api/visits', (_, b) => {
   let lead = b.lead_id ? leads.find(l => l.id === b.lead_id) : null;
   if (!lead && b.name && b.phone) {
-    lead = { id: nid('l'), org_id: 'org', project_id: b.project_id || projects[0]?.id, name: b.name, phone: norm(b.phone), source: 'manual', stage: 'visit_scheduled', temperature: 'warm', assigned_to: me.id, created_at: now(), updated_at: now() };
+    lead = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: b.project_id || projects[0]?.id, name: b.name, phone: norm(b.phone), source: 'manual', stage: 'visit_scheduled', temperature: 'warm', assigned_to: me.id, created_at: now(), updated_at: now() };
     leads.unshift(lead);
     log(lead.id, me.id, 'created', `Added lead and booked visit by ${me.name}`);
   }
@@ -568,6 +852,7 @@ on('POST', '/api/chats', (_, b) => {
     if (!lead) {
       lead = {
         id: nid('l'),
+        lead_number: nextLeadNumber(),
         org_id: 'org',
         name: b.name || 'Client',
         phone: ph,
@@ -635,7 +920,7 @@ on('POST', '/demo/chats/:id/ai-now', async p => { const c = chats.find(x => x.id
 on('POST', '/demo/leadsathi', () => {
   const names = ['Abhishek Tiwari', 'Megha Rathi', 'Kunal Bhatia', 'Sonal Pareek'];
   const name = names[Math.floor(Math.random() * names.length)];
-  const l = { id: nid('l'), org_id: 'org', project_id: 'saffron', name, phone: '91970' + Math.floor(1e6 + Math.random() * 9e6), email: null, source: 'leadsathi', stage: 'qualified', temperature: 'hot', budget: '₹95 L–1.05 Cr', config_pref: '3 BHK', purpose: 'Self use', timeline: 'Within 2 months',
+  const l = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: 'saffron', name, phone: '91970' + Math.floor(1e6 + Math.random() * 9e6), email: null, source: 'leadsathi', stage: 'qualified', temperature: 'hot', budget: '₹95 L–1.05 Cr', config_pref: '3 BHK', purpose: 'Self use', timeline: 'Within 2 months',
     ai_summary: 'Wants a 3 BHK at Saffron Residency on a middle floor, budget about ₹1 Cr, self use. Asked for a weekend site visit.', broker_id: null, assigned_to: null, unit_id: null, created_at: now(), updated_at: now() };
   leads.unshift(l); log(l.id, null, 'created', 'From LeadSathi AI (WhatsApp ad)'); log(l.id, null, 'ai', 'LeadSathi qualified: ' + l.ai_summary);
   const who = assign(l, null, null);
@@ -646,6 +931,7 @@ on('POST', '/demo/leadsathi', () => {
 on('GET', '/api/bookings', () => clone(bookings.filter(b => me.role === 'admin' || b.sold_by === me.id || b.broker_id === me.id || b.customer_id === me.id).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(bookingRow)));
 on('GET', '/api/bookings/:id', p => { const b = bookings.find(x => x.id === p.id); if (!b || (me.role === 'customer' && b.customer_id !== me.id)) throw err(404, 'Booking not found'); const u = UN(b.unit_id), t = T(u.unit_type_id);
   return clone({ ...bookingRow(b), floor: u.floor, facing: u.facing, type_name: t.name, carpet_sqft: t.carpet_sqft, super_sqft: t.super_sqft, project_id: u.project_id, documents: bookingDocuments.filter(x => x.booking_id === b.id), payments: payments.filter(x => x.booking_id === b.id),
+    lead_history: me.role === 'customer' ? undefined : historyFor(b.lead_id),
     commissions: me.role === 'customer' ? [] : commissions.filter(c => c.booking_id === b.id && (me.role === 'admin' || c.user_id === me.id)).map(c => ({ ...c, name: U(c.user_id).name })) }); });
 on('POST', '/api/bookings', (_, b) => {
   need('admin', 'sales');
@@ -653,7 +939,7 @@ on('POST', '/api/bookings', (_, b) => {
   if (!['available', 'hold'].includes(u.status)) throw err(409, `${u.unit_no} is already ${u.status}`);
   const activeHold = u.status === 'hold' && u.hold_until && Date.parse(u.hold_until) > Date.now();
   if (activeHold && u.hold_by !== me.id && me.role !== 'admin') throw err(409, `${u.unit_no} is on hold by someone else`);
-  const lead = b.lead_id ? leads.find(l => l.id === b.lead_id) : null;
+  let lead = b.lead_id ? leads.find(l => l.id === b.lead_id) : null;
   const name = b.customer_name || lead?.name, email = (b.customer_email || '').trim();
   if (!name || !email) throw err(400, 'Customer name and email are needed (the email becomes their portal login)');
   const listPrice = priceOf(u).total, discount = Number(b.discount || 0);
@@ -670,6 +956,17 @@ on('POST', '/api/bookings', (_, b) => {
   const fresh = !cust;
   if (!cust) { cust = { id: nid('c'), role: 'customer', name, email, phone: norm(b.customer_phone || lead?.phone), profile: {}, active: true, created_at: now() }; users.push(cust); }
   const soldBy = me.role === 'sales' ? me.id : b.sold_by || lead?.assigned_to || null, brokerId = b.broker_id || lead?.broker_id || null;
+  if (!lead) {
+    const matched = leads.find(row => row.phone === norm(b.customer_phone) && row.project_id === u.project_id && row.stage !== 'lost');
+    if (matched) lead = matched;
+    else {
+      lead = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: u.project_id,
+        unit_id: u.id, name, phone: norm(b.customer_phone) || null, email, source: 'walk_in', stage: 'booked',
+        temperature: 'warm', assigned_to: soldBy, broker_id: brokerId, created_at: now(), updated_at: now() };
+      leads.push(lead);
+      log(lead.id, me.id, 'created', 'Created during booking');
+    }
+  }
   const bk = { id: nid('bk'), org_id: 'org', unit_id: u.id, lead_id: lead?.id || null, customer_id: cust.id, sold_by: soldBy, broker_id: brokerId, deal_value: deal, discount, price_quote_id: quote?.id || null, booking_amount: Number(b.booking_amount || 0),
     booking_date: new Date().toISOString().slice(0, 10), status: 'booked', schedule: scheduleFor(P(u.project_id), deal), notes: b.notes || null, created_at: now() };
   bookings.push(bk); Object.assign(u, { status: 'booked', hold_by: null, hold_until: null });
@@ -679,7 +976,7 @@ on('POST', '/api/bookings', (_, b) => {
   for (const [who, kind] of [[soldBy, 'sales_incentive'], [brokerId, 'broker_commission']]) { if (!who) continue; const rule = kind === 'sales_incentive' ? U(who).profile.incentive : U(who).profile.commission; if (!rule?.value) continue;
     commissions.push({ id: nid('cm'), org_id: 'org', booking_id: bk.id, user_id: who, kind, basis: rule.type === 'flat' ? `Flat ${inr(rule.value)} per unit` : `${rule.value}% of ${inr(deal)}`, amount: rule.type === 'flat' ? rule.value : Math.round(deal * rule.value / 100), status: 'pending', paid_on: null, created_at: now() }); }
   notify(null, 'booking', `${u.unit_no} (${P(u.project_id).name}) booked for ${inr(deal)} by ${me.name}`, `/bookings/${bk.id}`);
-  return { ...clone(bk), customer_login: fresh ? { email, temp_password: 'home' + Math.floor(1000 + Math.random() * 9000) } : null };
+  return { ...clone(bk), lead_number: lead.lead_number, customer_login: fresh ? { email, temp_password: 'home' + Math.floor(1000 + Math.random() * 9000) } : null };
 });
 on('PATCH', '/api/bookings/:id', (p, b) => {
   need('admin', 'sales');
@@ -709,7 +1006,7 @@ on('GET', '/api/portal', () => {
   return clone({ bookings: allowed.map(b => { const u = UN(b.unit_id), t = T(u.unit_type_id), p = P(u.project_id);
     const visitRows = b.lead_id ? visits.filter(v => v.lead_id === b.lead_id).map(v => ({ ...v, project_name: P(v.project_id)?.name, agent_name: U(v.agent_id)?.name, agent_phone: U(v.agent_id)?.phone })) : [];
     return { ...bookingRow(b), floor: u.floor, facing: u.facing, type_name: t.name, carpet_sqft: t.carpet_sqft, builtup_sqft: t.builtup_sqft, super_sqft: t.super_sqft, floorplan_url: t.floorplan_url, project_id: p.id, location: p.location, possession: p.possession, cover_url: p.cover_url, brochure_url: p.brochure_url,
-      documents: bookingDocuments.filter(x => x.booking_id === b.id), visits: visitRows, agent_name: U(b.sold_by)?.name, agent_phone: U(b.sold_by)?.phone, payments: payments.filter(x => x.booking_id === b.id), updates: updates.filter(x => x.project_id === p.id).sort((a, c) => c.created_at.localeCompare(a.created_at)) }; }) }); });
+      documents: bookingDocuments.filter(x => x.booking_id === b.id), lead_history: me.role === 'customer' ? undefined : historyFor(b.lead_id), visits: visitRows, agent_name: U(b.sold_by)?.name, agent_phone: U(b.sold_by)?.phone, payments: payments.filter(x => x.booking_id === b.id), updates: updates.filter(x => x.project_id === p.id).sort((a, c) => c.created_at.localeCompare(a.created_at)) }; }) }); });
 on('PATCH', '/api/portal/visits/:id', (p, b) => {
   need('customer');
   const visit = visits.find(x => x.id === p.id);
@@ -794,7 +1091,7 @@ on('POST', '/p/:token/enquire', (p, b) => {
   if (!b.name || phone.length < 10) throw err(400, 'Please enter your name and a valid mobile number');
   const sender = U(s.created_by); const unit = units.find(u => u.project_id === s.project_id && u.unit_no === b.unit_no);
   let l = leads.find(x => x.phone === phone && x.stage !== 'lost');
-  if (!l) { l = { id: nid('l'), org_id: 'org', project_id: s.project_id, name: b.name, phone, source: 'share_link', stage: 'qualified', temperature: 'hot', assigned_to: sender.role === 'admin' ? null : sender.id, assigned_at: now(), broker_id: sender.role === 'broker' ? sender.id : null, unit_id: unit?.id || null, notes: b.message || null, created_at: now(), updated_at: now() }; leads.unshift(l); log(l.id, null, 'created', `Enquired from a shared link${b.unit_no ? ' for ' + b.unit_no : ''}`); }
+  if (!l) { l = { id: nid('l'), lead_number: nextLeadNumber(), org_id: 'org', project_id: s.project_id, name: b.name, phone, source: 'share_link', stage: 'qualified', temperature: 'hot', assigned_to: sender.role === 'admin' ? null : sender.id, assigned_at: now(), broker_id: sender.role === 'broker' ? sender.id : null, unit_id: unit?.id || null, notes: b.message || null, created_at: now(), updated_at: now() }; leads.unshift(l); log(l.id, null, 'created', `Enquired from a shared link${b.unit_no ? ' for ' + b.unit_no : ''}`); }
   if (b.visit) log(l.id, null, 'note', `Wants a site visit: ${b.visit}`);
   notify(l.assigned_to || sender.id, 'lead', `${b.name} enquired${b.unit_no ? ' about ' + b.unit_no : ''} from your link. Call ${phone}`, `/leads/${l.id}`);
   return { ok: true };

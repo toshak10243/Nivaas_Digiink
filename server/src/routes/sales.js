@@ -2,6 +2,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import { one, many, q, tx } from '../db.js';
 import { h, allow, fail } from '../lib/auth.js';
 import { costSheet, scheduleFor, inr } from '../lib/pricing.js';
@@ -18,6 +19,8 @@ import { validatePreview, reservePreview, previewReply } from '../services/ai-pr
 import { email as validEmail, phone as validPhone, number, date as dateValue, futureDateTime, oneOf, text, uuid } from '../lib/validate.js';
 import { protectCustomerFields, protectCustomerRows } from '../lib/privacy.js';
 import { signPrivateUrl } from './private-files.js';
+import { privateUpload, verifyUploadedFiles, privateFileKey } from './projects.js';
+import { leadHistory } from '../services/lead-history.js';
 import { prioritizeLead } from '../../../shared/lead-priority.js';
 
 const r = Router();
@@ -36,7 +39,9 @@ function scope(user, alias = 'l', start = 2) {
 }
 async function leadFor(user, id) {
   const s = scope(user, 'l', 3);
-  const l = await one(`SELECT l.* FROM leads l WHERE l.id = $1 AND l.org_id = $2${s.sql}`, [id, user.org, ...s.vals]);
+  const isNumber = /^NIV-L-\d{6,}$/i.test(id);
+  if (!isNumber) uuid(id, 'Lead ID');
+  const l = await one(`SELECT l.* FROM leads l WHERE ${isNumber ? 'l.lead_number' : 'l.id'} = $1 AND l.org_id = $2${s.sql}`, [id, user.org, ...s.vals]);
   if (!l) throw fail(404, 'Lead not found');
   return l;
 }
@@ -93,7 +98,7 @@ r.get('/leads', allow('admin', 'sales', 'broker'), h(async (req, res) => {
     extra += ` AND p.id = $${vals.length} AND p.org_id = l.org_id
       AND (l.assigned_to = ANY(p.sales_pool) OR (cardinality(p.sales_pool) = 0 AND a.role = 'sales'))`;
   }
-  if (req.query.q) { vals.push('%' + req.query.q + '%'); extra += ` AND (l.name ILIKE $${vals.length} OR l.phone ILIKE $${vals.length})`; }
+  if (req.query.q) { vals.push('%' + req.query.q + '%'); extra += ` AND (l.name ILIKE $${vals.length} OR l.phone ILIKE $${vals.length} OR l.lead_number ILIKE $${vals.length})`; }
   const rows = await many(
     `SELECT l.*, a.name AS assigned_name, a.role AS assigned_role, b.name AS broker_name, p.name AS project_name, u.unit_no,
        (SELECT count(*)::int FROM share_links sh WHERE sh.lead_id = l.id AND sh.last_viewed >= now() - interval '30 days') AS recent_share_views,
@@ -185,7 +190,36 @@ r.get('/leads/:id', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   const prioritySignals = await one(`SELECT
       (SELECT count(*)::int FROM share_links sh WHERE sh.lead_id = $1 AND sh.last_viewed >= now() - interval '30 days') AS recent_share_views,
       (SELECT max(c.last_customer_at) FROM chats c WHERE c.lead_id = $1) AS last_customer_message_at`, [l.id]);
-  res.json({ ...protectCustomerFields({ ...l, ...prioritySignals, ...prioritizeLead({ ...l, ...prioritySignals }) }, req.user.role), events, visits: protectCustomerRows(visits, req.user.role), chats, shares, assigned, broker, project, unit });
+  const documents = (await many(`SELECT id, title, file_name, mime_type, size_bytes, created_at FROM lead_documents
+    WHERE org_id = $1 AND lead_id = $2 ORDER BY created_at DESC`, [req.user.org, l.id]))
+    .map(document => ({ ...document, url: signPrivateUrl('lead-documents', document.id, req.user.org, 3600) }));
+  res.json({ ...protectCustomerFields({ ...l, ...prioritySignals, ...prioritizeLead({ ...l, ...prioritySignals }) }, req.user.role), events, visits: protectCustomerRows(visits, req.user.role), chats, shares, documents, assigned, broker, project, unit });
+}));
+
+r.post('/leads/:id/documents', allow('admin', 'sales', 'broker'), privateUpload.array('files', 10), verifyUploadedFiles, h(async (req, res) => {
+  const files = req.files || [];
+  if (!files.length) throw fail(400, 'Choose at least one document');
+  try {
+    const lead = await leadFor(req.user, req.params.id);
+    if (files.some(file => file.mimetype !== 'application/pdf' && !file.mimetype.startsWith('image/'))) throw fail(400, 'Lead documents must be PDFs or images');
+    const title = req.body?.title ? text(req.body.title, 'Document title', { optional: false, max: 160 }) : null;
+    const documents = await tx(async t => {
+      const rows = [];
+      for (const [index, file] of files.entries()) {
+        const fileName = String(file.originalname || '').split(/[\\/]/).pop().slice(0, 160);
+        const docTitle = title ? (files.length > 1 ? `${title} ${index + 1}` : title) : (fileName || `Lead document ${index + 1}`);
+        const document = await t.one(`INSERT INTO lead_documents (org_id, lead_id, title, file_name, mime_type, size_bytes, storage_key, uploaded_by)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, title, file_name, mime_type, size_bytes, created_at`,
+        [req.user.org, lead.id, docTitle, fileName || docTitle, file.mimetype, file.size, privateFileKey(req, file), req.user.id]);
+        rows.push({ ...document, url: signPrivateUrl('lead-documents', document.id, req.user.org, 3600) });
+      }
+      return rows;
+    });
+    res.status(201).json(documents);
+  } catch (error) {
+    await Promise.all(files.map(file => fs.unlink(file.path).catch(() => {})));
+    throw error;
+  }
 }));
 
 /** Manual lead, walk-in, or a broker registering their client (lead protection: first registration wins). */
@@ -289,15 +323,16 @@ r.patch('/leads/:id', allow('admin', 'sales', 'broker'), h(async (req, res) => {
 
 r.delete('/leads/:id', allow('admin', 'sales'), h(async (req, res) => {
   const l = await leadFor(req.user, req.params.id);
+  if (await one(`SELECT 1 FROM bookings WHERE lead_id = $1 LIMIT 1`, [l.id])) throw fail(409, 'Booked leads cannot be deleted');
   await q(`DELETE FROM leads WHERE id = $1`, [l.id]);
   res.sendStatus(204);
 }));
 
 r.post('/leads/:id/assign', allow('admin'), h(async (req, res) => {
-  await leadFor(req.user, req.params.id);
+  const lead = await leadFor(req.user, req.params.id);
   const userId = req.body?.user_id || null;
   if (userId) await assertOrgUser(userId, req.user.org, ['sales', 'broker']);
-  const who = await assignLead(req.params.id, { actorId: req.user.id, userId, reason: userId ? 'manual' : 'auto' });
+  const who = await assignLead(lead.id, { actorId: req.user.id, userId, reason: userId ? 'manual' : 'auto' });
   if (!who) throw fail(409, 'Nobody available to assign');
   res.json(who);
 }));
@@ -953,28 +988,32 @@ r.get('/bookings', h(async (req, res) => {
   const { role, id, org } = req.user;
   const where = role === 'admin' ? '' : role === 'sales' ? 'AND b.sold_by = $2' : role === 'broker' ? 'AND b.broker_id = $2' : role === 'customer' ? 'AND b.customer_id = $2' : 'AND false';
   const rows = await many(
-    `SELECT b.*, u.unit_no, p.name AS project_name, c.name AS customer_name, c.phone AS customer_phone, s.name AS sold_by_name, br.name AS broker_name,
+    `SELECT b.*, b.possession_date::text AS possession_date, l.lead_number, u.unit_no, p.name AS project_name, c.name AS customer_name, c.phone AS customer_phone, s.name AS sold_by_name, br.name AS broker_name,
        (SELECT coalesce(sum(amount),0) FROM payments x WHERE x.booking_id = b.id) AS paid
      FROM bookings b JOIN units u ON u.id = b.unit_id JOIN projects p ON p.id = u.project_id
      LEFT JOIN users c ON c.id = b.customer_id LEFT JOIN users s ON s.id = b.sold_by LEFT JOIN users br ON br.id = b.broker_id
+     LEFT JOIN leads l ON l.id = b.lead_id
      WHERE b.org_id = $1 ${where} ORDER BY b.created_at DESC`, role === 'admin' ? [org] : [org, id]);
   res.json(protectCustomerRows(rows, role, 'customer_phone', 'customer_email'));
 }));
 
 r.get('/bookings/:id', h(async (req, res) => {
-  const b = await one(`SELECT b.*, u.unit_no, u.floor, u.facing, t.name AS type_name, t.carpet_sqft, t.super_sqft, p.name AS project_name, p.id AS project_id,
+  const b = await one(`SELECT b.*, b.possession_date::text AS possession_date, l.lead_number, u.unit_no, u.floor, u.facing, t.name AS type_name, t.carpet_sqft, t.super_sqft, p.name AS project_name, p.id AS project_id,
                          c.name AS customer_name, c.email AS customer_email, c.phone AS customer_phone, s.name AS sold_by_name, br.name AS broker_name
                        FROM bookings b JOIN units u ON u.id = b.unit_id JOIN projects p ON p.id = u.project_id LEFT JOIN unit_types t ON t.id = u.unit_type_id
                        LEFT JOIN users c ON c.id = b.customer_id LEFT JOIN users s ON s.id = b.sold_by LEFT JOIN users br ON br.id = b.broker_id
+                       LEFT JOIN leads l ON l.id = b.lead_id
                        WHERE b.id = $1 AND b.org_id = $2`, [req.params.id, req.user.org]);
   if (!b) throw fail(404, 'Booking not found');
   const mine = req.user.role === 'admin' || [b.sold_by, b.broker_id, b.customer_id].includes(req.user.id);
   if (!mine) throw fail(403, 'No access');
-  b.payments = await many(`SELECT * FROM payments WHERE booking_id = $1 ORDER BY paid_on`, [b.id]);
+  b.payments = (await many(`SELECT * FROM payments WHERE booking_id = $1 ORDER BY paid_on`, [b.id]))
+    .map(payment => ({ ...payment, lead_number: b.lead_number }));
   b.documents = (await many(`SELECT id, title, category, file_name, mime_type, size_bytes, created_at
     FROM booking_documents WHERE org_id = $1 AND booking_id = $2 ORDER BY created_at DESC`, [req.user.org, b.id]))
     .map(document => ({ ...document, url: signPrivateUrl('booking-documents', document.id, req.user.org, 3600) }));
   b.commissions = req.user.role === 'customer' ? [] : await many(`SELECT c.*, u.name FROM commissions c JOIN users u ON u.id = c.user_id WHERE c.booking_id = $1 ${req.user.role === 'admin' ? '' : 'AND c.user_id = $2'}`, req.user.role === 'admin' ? [b.id] : [b.id, req.user.id]);
+  if (['admin', 'sales'].includes(req.user.role)) b.lead_history = await leadHistory(req.user.org, b.lead_id);
   res.json(protectCustomerFields(b, req.user.role, 'customer_phone', 'customer_email'));
 }));
 
@@ -1007,6 +1046,9 @@ r.post('/bookings', allow('admin', 'sales'), h(async (req, res) => {
   }
   if (!custName || !rawCustEmail) throw fail(400, 'Customer name and email are needed (the email becomes their portal login)');
   const custEmail = validEmail(rawCustEmail, 'Customer email', { optional: false });
+  if (!lead && custPhone && await one(`SELECT 1 FROM leads WHERE org_id = $1 AND phone = $2 AND stage <> 'lost' LIMIT 1`, [req.user.org, custPhone])) {
+    throw fail(409, 'A lead already has this phone. Select that lead before booking.');
+  }
   const leadAssignee = lead?.assigned_to ? await one(`SELECT id, role, active FROM users WHERE id = $1 AND org_id = $2`, [lead.assigned_to, req.user.org]) : null;
   const soldBy = req.user.role === 'sales' ? req.user.id : (b.sold_by || (leadAssignee?.active && leadAssignee.role === 'sales' ? leadAssignee.id : null));
   const brokerId = req.user.role === 'admin' ? (b.broker_id || lead?.broker_id || null) : (lead?.broker_id || null);
@@ -1037,6 +1079,18 @@ r.post('/bookings', allow('admin', 'sales'), h(async (req, res) => {
     }
     deal = Math.round(listPrice - discount);
     if (bookingAmount > deal) throw fail(400, 'Booking amount cannot exceed the deal value');
+    if (!lead) {
+      if (custPhone) {
+        await t.q(`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, [`${req.user.org}:${custPhone}`]);
+        if (await t.one(`SELECT 1 FROM leads WHERE org_id = $1 AND phone = $2 AND stage <> 'lost' LIMIT 1`, [req.user.org, custPhone])) {
+          throw fail(409, 'A lead already has this phone. Select that lead before booking.');
+        }
+      }
+      lead = await t.one(`INSERT INTO leads (org_id, project_id, unit_id, name, phone, email, source, stage, assigned_to, broker_id)
+        VALUES ($1,$2,$3,$4,$5,$6,'walk_in','booked',$7,$8) RETURNING *`,
+      [req.user.org, lockedUnit.project_id, lockedUnit.id, custName, custPhone || null, custEmail, soldBy, brokerId]);
+      await t.q(`INSERT INTO lead_events (lead_id, actor_id, kind, body) VALUES ($1,$2,'created','Created during booking')`, [lead.id, req.user.id]);
+    }
     bookedUnit = lockedUnit;
     const claimed = await t.one(`UPDATE units SET status = 'booked', hold_by = NULL, hold_until = NULL, updated_at = now()
                                  WHERE id = $1 AND status IN ('available','hold')
@@ -1071,7 +1125,7 @@ r.post('/bookings', allow('admin', 'sales'), h(async (req, res) => {
   if (lead) await logLead(lead.id, req.user.id, 'stage', `Booked ${bookedUnit.unit_no} for ${inr(deal)}`);
   await notify(req.user.org, null, 'booking', `${bookedUnit.unit_no} (${bookedUnit.project_name}) booked for ${inr(deal)} by ${req.user.name}`, `/bookings/${out.booking.id}`);
   if (brokerId && brokerId !== req.user.id) await notify(req.user.org, brokerId, 'booking', `Your client ${custName} booked ${bookedUnit.unit_no}. Commission added.`, `/bookings/${out.booking.id}`);
-  res.json({ ...out.booking, customer_login: out.newLogin ? { email: custEmail, temp_password: temp } : null });
+  res.json({ ...out.booking, lead_number: lead.lead_number, customer_login: out.newLogin ? { email: custEmail, temp_password: temp } : null });
 }));
 
 r.patch('/bookings/:id', allow('admin', 'sales'), h(async (req, res) => {
@@ -1143,7 +1197,8 @@ r.post('/bookings/:id/payments', allow('admin'), h(async (req, res) => {
   if (ref !== undefined && (typeof ref !== 'string' || ref.length > 120)) throw fail(400, 'Payment reference must be at most 120 characters');
   if (milestone !== undefined && (typeof milestone !== 'string' || milestone.length > 100)) throw fail(400, 'Milestone must be at most 100 characters');
   const { b, p } = await tx(async t => {
-    const booking = await t.one(`SELECT id, customer_id, deal_value FROM bookings WHERE id = $1 AND org_id = $2 AND status <> 'cancelled' FOR UPDATE`, [req.params.id, req.user.org]);
+    const booking = await t.one(`SELECT b.id, b.customer_id, b.deal_value, l.lead_number FROM bookings b
+      JOIN leads l ON l.id = b.lead_id WHERE b.id = $1 AND b.org_id = $2 AND b.status <> 'cancelled' FOR UPDATE OF b`, [req.params.id, req.user.org]);
     if (!booking) throw fail(404, 'Booking not found');
     const paid = await t.one(`SELECT COALESCE(sum(amount),0) AS total FROM payments WHERE booking_id = $1`, [booking.id]);
     if (Number(paid.total) + paymentAmount > Number(booking.deal_value)) throw fail(400, 'Payment would exceed the remaining balance');
@@ -1151,7 +1206,7 @@ r.post('/bookings/:id/payments', allow('admin'), h(async (req, res) => {
     return { b: booking, p: payment };
   });
   if (b.customer_id) await notify(req.user.org, b.customer_id, 'payment', `Payment of ${inr(paymentAmount)} received. Thank you!`, '/portal');
-  res.json(p);
+  res.json({ ...p, lead_number: b.lead_number });
 }));
 
 // ---------- commissions & payroll ----------
