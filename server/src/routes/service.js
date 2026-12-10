@@ -9,6 +9,8 @@ import { privateUpload, verifyUploadedFiles, privateFileKey } from './projects.j
 import { privateFileUrl, signPrivateUrl } from './private-files.js';
 import { oneOf, number, text, uuid, futureDateTime } from '../lib/validate.js';
 import { leadHistory } from '../services/lead-history.js';
+import { buyerTimeline } from '../services/buyer-timeline.js';
+import { possessionChecklist } from '../services/possession-checklist.js';
 
 const r = Router();
 export const CATEGORIES = ['seepage', 'plumbing', 'electrical', 'carpentry', 'paint', 'tiles', 'lift', 'parking', 'other'];
@@ -67,7 +69,11 @@ r.get('/portal', allow('customer', 'admin', 'sales'), h(async (req, res) => {
     b.documents = (await many(`SELECT id, title, category, file_name, mime_type, size_bytes, created_at
       FROM booking_documents WHERE org_id = $1 AND booking_id = $2 ORDER BY created_at DESC`, [req.user.org, b.id]))
       .map(document => ({ ...document, url: signPrivateUrl('booking-documents', document.id, req.user.org, 3600) }));
+    b.possession_checklist = await possessionChecklist(req.user.org,b.id);
     if (req.user.role !== 'customer') b.lead_history = await leadHistory(req.user.org, b.lead_id);
+    b.timeline = await buyerTimeline(req.user.org,b.lead_id,{ customer:req.user.role === 'customer',
+      customerId:req.user.role === 'customer' ? req.user.id : null,
+      salesId:req.user.role === 'sales' ? req.user.id : null });
   }
   res.json({ bookings });
 }));
@@ -104,6 +110,91 @@ r.patch('/portal/visits/:id', allow('customer'), h(async (req, res) => {
   res.json(updated);
 }));
 
+async function editablePossession(t, bookingId, orgId) {
+  const booking = await t.one(`SELECT id,handover_status FROM bookings WHERE id=$1 AND org_id=$2 AND status<>'cancelled' FOR UPDATE`,
+    [bookingId,orgId]);
+  if (!booking) throw fail(404,'Booking not found');
+  if (booking.handover_status === 'completed') throw fail(409,'Handover is already complete');
+  await possessionChecklist(orgId,bookingId,t);
+  return booking;
+}
+
+r.post('/bookings/:id/possession/requirements', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id,'Booking ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['category','label'].includes(key))) throw fail(400,'Unsupported document requirement field');
+  const category = oneOf(body.category,'Document category',['allotment','agreement','payment','noc','identity','registry','other'],{ optional:false });
+  const label = text(body.label,'Document label',{ optional:false,max:160 });
+  const result = await tx(async t => {
+    await editablePossession(t,req.params.id,req.user.org);
+    const item = await t.one(`INSERT INTO possession_requirements (booking_id,category,label) VALUES ($1,$2,$3)
+      ON CONFLICT (booking_id,category) DO NOTHING RETURNING id,category,label`,[req.params.id,category,label]);
+    if (!item) throw fail(409,'This document category is already required');
+    await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'handover',$3)`,
+      [req.params.id,req.user.id,`Required document added: ${label}`]);
+    return item;
+  });
+  res.status(201).json(result);
+}));
+
+r.patch('/bookings/:id/possession/requirements/:itemId', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id,'Booking ID');uuid(req.params.itemId,'Requirement ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['waived','reason'].includes(key)) || typeof body.waived !== 'boolean')
+    throw fail(400,'Set waived to true or false');
+  const reason = body.waived ? text(body.reason,'Waiver reason',{ optional:false,max:500 }) : null;
+  const result = await tx(async t => {
+    await editablePossession(t,req.params.id,req.user.org);
+    const item = await t.one(`UPDATE possession_requirements SET waived_at=CASE WHEN $3 THEN now() ELSE NULL END,
+      waived_by=CASE WHEN $3 THEN $4::uuid ELSE NULL END,waiver_reason=$5
+      WHERE id=$1 AND booking_id=$2 RETURNING id,category,label,waived_at,waiver_reason`,
+    [req.params.itemId,req.params.id,body.waived,req.user.id,reason]);
+    if (!item) throw fail(404,'Document requirement not found');
+    await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'handover',$3)`,
+      [req.params.id,req.user.id,body.waived ? `Document waived: ${item.label} (${reason})` : `Document waiver removed: ${item.label}`]);
+    return item;
+  });
+  res.json(result);
+}));
+
+r.post('/bookings/:id/possession/work', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id,'Booking ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['title','detail'].includes(key))) throw fail(400,'Unsupported work field');
+  const title = text(body.title,'Work title',{ optional:false,max:160 });
+  const detail = body.detail ? text(body.detail,'Work details',{ max:1000 }) : null;
+  const result = await tx(async t => {
+    await editablePossession(t,req.params.id,req.user.org);
+    const item = await t.one(`INSERT INTO possession_work_items (booking_id,title,detail,created_by)
+      VALUES ($1,$2,$3,$4) RETURNING id,title,detail,status,created_at`,[req.params.id,title,detail,req.user.id]);
+    await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'handover',$3)`,
+      [req.params.id,req.user.id,`Outstanding work added: ${title}`]);
+    return item;
+  });
+  res.status(201).json(result);
+}));
+
+r.patch('/bookings/:id/possession/work/:itemId', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id,'Booking ID');uuid(req.params.itemId,'Work item ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => !['status','resolution_note'].includes(key)) || !['open','resolved'].includes(body.status))
+    throw fail(400,'Choose open or resolved');
+  const note = body.status === 'resolved' ? text(body.resolution_note,'Resolution note',{ optional:false,max:1000 }) : null;
+  const result = await tx(async t => {
+    await editablePossession(t,req.params.id,req.user.org);
+    const item = await t.one(`UPDATE possession_work_items SET status=$3,resolution_note=$4,
+      resolved_at=CASE WHEN $3='resolved' THEN now() ELSE NULL END,
+      resolved_by=CASE WHEN $3='resolved' THEN $5::uuid ELSE NULL END
+      WHERE id=$1 AND booking_id=$2 RETURNING id,title,detail,status,resolution_note,resolved_at`,
+    [req.params.itemId,req.params.id,body.status,note,req.user.id]);
+    if (!item) throw fail(404,'Work item not found');
+    await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'handover',$3)`,
+      [req.params.id,req.user.id,body.status === 'resolved' ? `Outstanding work resolved: ${item.title}` : `Outstanding work reopened: ${item.title}`]);
+    return item;
+  });
+  res.json(result);
+}));
+
 /** Admins attach verified buyer-facing documents to a booking; files stay private. */
 r.post('/bookings/:id/documents', allow('admin'), privateUpload.array('files', 10), verifyUploadedFiles, h(async (req, res) => {
   const files = req.files || [];
@@ -116,6 +207,7 @@ r.post('/bookings/:id/documents', allow('admin'), privateUpload.array('files', 1
     const booking = await one(`SELECT id FROM bookings WHERE id = $1 AND org_id = $2 AND status <> 'cancelled'`, [req.params.id, req.user.org]);
     if (!booking) throw fail(404, 'Booking not found');
     const documents = await tx(async t => {
+      await t.one(`SELECT id FROM bookings WHERE id=$1 AND org_id=$2 FOR UPDATE`,[booking.id,req.user.org]);
       const rows = [];
       for (const [index, file] of files.entries()) {
         const sourceName = String(file.originalname || '').split(/[\\/]/).pop().slice(0, 160);

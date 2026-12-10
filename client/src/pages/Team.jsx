@@ -6,7 +6,7 @@ import { inr, phone, ago, date } from '../lib/format.js';
 const TABS = [['sales', 'Sales teams'], ['broker', 'Broker teams'], ['maintenance', 'Maintenance teams'], ['staff', 'Office teams'], ['admin', 'Admin teams'], ['customer', 'Home owners']];
 const rule = value => !value?.value ? '—' : value.type === 'flat' ? `${inr(value.value)} per home` : `${value.value}% of deal`;
 
-export default function Team({ me, say }) {
+export default function Team({ me, say, go }) {
   const [tab, setTab] = useState('sales');
   const [rows, reloadPeople] = useLoad(() => api.get('/api/team'), []);
   const [teams, reloadTeams] = useLoad(() => api.get('/api/teams'), []);
@@ -59,7 +59,7 @@ export default function Team({ me, say }) {
           <td>{user.properties?.[0]?.possession_date ? date(user.properties[0].possession_date) : '—'}</td>
           <td className="mono">{user.properties?.[0]?.lead_number || '—'}</td><td><Pill s={user.active ? 'active' : 'inactive'} label={user.active ? 'Active' : 'Inactive'} /></td></>}
         {tab !== 'customer' && <td className="num">{user.units_sold || '—'}</td>}<td className="time">{user.last_login ? ago(user.last_login) + ' ago' : 'never'}</td>
-        <td style={{ whiteSpace: 'nowrap' }}>{tab !== 'customer' ? <button className="btn sm" onClick={() => setEdit(user)}><Icon name="edit" />Edit & history</button>
+        <td style={{ whiteSpace: 'nowrap' }}>{tab === 'customer' && user.properties?.map(property => <button key={property.booking_id} className="btn sm ghost" onClick={() => go('bookings/' + property.booking_id)}>{property.unit_no} checklist</button>)}{tab !== 'customer' ? <button className="btn sm" onClick={() => setEdit(user)}><Icon name="edit" />Edit & history</button>
           : <button className="btn sm" onClick={() => setEditOwner(user)}><Icon name="edit" />Edit</button>}
           {tab !== 'customer' && <button className="btn sm ghost" onClick={() => setAccessUser(user)}>Module access</button>}
           <button className="btn sm ghost" onClick={() => reset(user)}>Reset password</button><button className="btn sm ghost" onClick={() => toggle(user)}>{user.active ? 'Deactivate' : 'Activate'}</button></td>

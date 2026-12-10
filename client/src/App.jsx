@@ -15,6 +15,7 @@ import Bookings from './pages/Bookings.jsx';
 import Earnings from './pages/Earnings.jsx';
 import Team from './pages/Team.jsx';
 import HRBusiness from './pages/HRBusiness.jsx';
+import MyLeave from './pages/MyLeave.jsx';
 import Finance from './pages/Finance.jsx';
 import Tickets from './pages/Tickets.jsx';
 import Settings from './pages/Settings.jsx';
@@ -39,6 +40,7 @@ const NAV = {
     ['earnings', 'Payouts', 'rupee'],
     ['team', 'Team', 'users'],
     ['hr', 'HR & Business', 'chart'],
+    ['leave', 'My leave', 'calendar'],
     ['finance', 'Finance', 'rupee'],
     ['tickets', 'Complaints', 'wrench'],
     ['reports', 'Reports', 'chart'],
@@ -53,6 +55,7 @@ const NAV = {
     ['bookings', 'Bookings', 'receipt'],
     ['portal', 'Buyer Handover', 'shield'],
     ['earnings', 'My earnings', 'rupee'],
+    ['leave', 'My leave', 'calendar'],
     ['tickets', 'Complaints', 'wrench']
   ],
   broker: [
@@ -62,13 +65,15 @@ const NAV = {
     ['leads', 'My clients', 'funnel'],
     ['visits', 'Site visits', 'calendar'],
     ['bookings', 'Bookings', 'receipt'],
-    ['earnings', 'Commission', 'rupee']
+    ['earnings', 'Commission', 'rupee'],
+    ['leave', 'My leave', 'calendar']
   ],
   maintenance: [
     ['tickets', 'Complaints', 'wrench'],
+    ['leave', 'My leave', 'calendar'],
     ['dashboard', 'Summary', 'home']
   ],
-  staff: [['staff-home', 'My account', 'user']],
+  staff: [['staff-home', 'My account', 'user'],['leave', 'My leave', 'calendar']],
   customer: [
     ['portal', 'Buyer Handover', 'shield'],
     ['finance-portal', 'My EMIs', 'rupee'],
@@ -87,6 +92,7 @@ const TITLES = {
   earnings: 'Payouts',
   team: 'Team',
   hr: 'HR & Business',
+  leave: 'My leave',
   finance: 'Finance',
   'finance-portal': 'My EMIs',
   'staff-home': 'My account',
@@ -249,6 +255,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
           {page === 'earnings' && <Earnings {...props} />}
           {page === 'team' && <Team {...props} />}
           {page === 'hr' && <HRBusiness {...props} />}
+          {page === 'leave' && <MyLeave {...props} />}
           {page === 'finance' && <Finance {...props} />}
           {page === 'finance-portal' && <Finance {...props} customer />}
           {page === 'staff-home' && <div className="page"><h2>My account</h2><p>{me.user.name} · {ROLE_LABEL[role]}</p><p>Use the profile menu to update your account and password.</p></div>}

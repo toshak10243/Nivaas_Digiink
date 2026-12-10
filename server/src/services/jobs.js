@@ -49,8 +49,11 @@ export async function financeEmiReminders() {
     FROM finance_installments fi JOIN finance_loans f ON f.id=fi.loan_id
     JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
     JOIN users customer ON customer.id=f.customer_id
-    LEFT JOIN finance_payments fp ON fp.installment_id=fi.id
-    WHERE f.status='active' AND fp.id IS NULL AND
+    LEFT JOIN LATERAL (SELECT sum(principal_amount+interest_amount) AS paid
+      FROM finance_allocations WHERE installment_id=fi.id) allocations ON true
+    LEFT JOIN LATERAL (SELECT sum(interest_amount) AS waived
+      FROM finance_waiver_allocations WHERE installment_id=fi.id) waivers ON true
+    WHERE f.status='active' AND fi.amount_due-COALESCE(allocations.paid,0)-COALESCE(waivers.waived,0)>0 AND
       (fi.due_date < (now() at time zone 'Asia/Kolkata')::date OR
        fi.due_date IN ((now() at time zone 'Asia/Kolkata')::date+1,(now() at time zone 'Asia/Kolkata')::date+3))
     ORDER BY fi.due_date,fi.id LIMIT 300`);

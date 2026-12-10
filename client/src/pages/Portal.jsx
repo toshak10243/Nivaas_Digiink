@@ -5,7 +5,8 @@ import { money, inr, date, dateTime, sqft, phone } from '../lib/format.js';
 import { scheduleWithPaid } from './Bookings.jsx';
 import EmiCalculatorModal from '../components/EmiCalculatorModal.jsx';
 import DocPreviewModal from '../components/DocPreviewModal.jsx';
-import LeadHistory from '../components/LeadHistory.jsx';
+import BuyerTimeline from '../components/BuyerTimeline.jsx';
+import PossessionChecklist from '../components/PossessionChecklist.jsx';
 
 export default function Portal({ me, go, say }) {
   const [d, reloadD, errorD] = useLoad(() => api.get('/api/portal'), []);
@@ -294,6 +295,8 @@ function Home({ b, me, go, say, onChange, tickets }) {
             {b.registry_checklist?.appointment_time && <div className="checklist-row"><Icon name="calendar" /><span>Appointment</span><b>{b.registry_checklist.appointment_time}</b></div>}
           </div>
 
+          <PossessionChecklist booking={b} />
+
         </div>
       </section>
 
@@ -339,7 +342,7 @@ function Home({ b, me, go, say, onChange, tickets }) {
             ))}</div></div>
         </div>
       </section>
-      {me?.user?.role !== 'customer' && <LeadHistory history={b.lead_history} leadNumber={b.lead_number} />}
+      <BuyerTimeline timeline={b.timeline} leadNumber={b.lead_number} />
       {showEmi && (
         <EmiCalculatorModal
           initialPrice={b.deal_value}

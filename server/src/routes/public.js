@@ -22,7 +22,8 @@ function validateShareToken(value) {
 // ---------- /p/:token — what the customer sees when they open a shared link ----------
 r.get('/p/:token', h(async (req, res) => {
   validateShareToken(req.params.token);
-  const link = await one(`SELECT * FROM share_links WHERE token = $1`, [req.params.token]);
+  const link = await one(`SELECT * FROM share_links WHERE token = $1 AND disabled_at IS NULL
+    AND (expires_at IS NULL OR expires_at > now())`, [req.params.token]);
   if (!link) throw fail(404, 'This link has expired or is not valid');
   const org = await one(`SELECT name, logo_url, phone, address, rera_promoter, settings FROM orgs WHERE id = $1`, [link.org_id]);
   const p = await one(`SELECT id, name, tagline, description, location, city, map_url, rera_no, status, possession, rate_sqft, charges, payment_plan, amenities, highlights, cover_url, brochure_url
@@ -38,10 +39,17 @@ r.get('/p/:token', h(async (req, res) => {
   const sender = await one(`SELECT u.name, u.role, u.phone, u.profile->>'firm' AS firm, w.display AS whatsapp FROM users u LEFT JOIN wa_numbers w ON w.user_id = u.id WHERE u.id = $1`, [link.created_by]);
 
   if (req.query.preview !== '1') {
-    await q(`UPDATE share_links SET views = views + 1, last_viewed = now() WHERE id = $1`, [link.id]);
+    const opened = await tx(async t => {
+      const current = await t.one(`UPDATE share_links SET views = views + 1, last_viewed = now()
+        WHERE id = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+        RETURNING views,last_viewed`, [link.id]);
+      if (!current) throw fail(404, 'This link has expired or is not valid');
+      await t.q(`INSERT INTO share_link_opens (share_link_id) VALUES ($1)`, [link.id]);
+      return current;
+    });
     const unit = link.unit_id ? units.find(u => u.id === link.unit_id)?.unit_no : null;
     if (link.lead_id) await logLead(link.lead_id, null, 'share_view', `Client viewed ${unit || p.name} link`);
-    if (link.views === 0 || !link.last_viewed || Date.now() - new Date(link.last_viewed) > 30 * 60 * 1000) {
+    if (opened.views === 1 || !link.last_viewed || Date.now() - new Date(link.last_viewed) > 30 * 60 * 1000) {
       const lead = link.lead_id ? await one(`SELECT name FROM leads WHERE id = $1`, [link.lead_id]) : null;
       await notify(link.org_id, link.created_by, 'share_view', `${lead?.name || 'Someone'} opened your ${unit || p.name} link`, link.lead_id ? `/leads/${link.lead_id}` : '/share');
     }
@@ -56,7 +64,8 @@ r.get('/p/:token', h(async (req, res) => {
 
 r.post('/p/:token/enquire', rateLimit({ windowMs: 10 * 60_000, limit: 8, key: req => `enquire:${req.ip}:${req.params.token}`, message: 'Too many enquiries from this connection. Try again in a few minutes.' }), h(async (req, res) => {
   validateShareToken(req.params.token);
-  const link = await one(`SELECT s.*, u.role FROM share_links s JOIN users u ON u.id = s.created_by WHERE s.token = $1`, [req.params.token]);
+  const link = await one(`SELECT s.*, u.role FROM share_links s JOIN users u ON u.id = s.created_by
+    WHERE s.token = $1 AND s.disabled_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())`, [req.params.token]);
   if (!link) throw fail(404, 'This link has expired');
   const { name, phone, message, unit_no, visit } = req.body || {};
   const whatsappOptIn = req.body?.whatsapp_opt_in === true;

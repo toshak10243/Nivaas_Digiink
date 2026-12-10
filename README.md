@@ -5,11 +5,12 @@ Nivaas is a real estate CRM for builders and sales teams. It connects projects, 
 ## Features
 
 - **Projects and inventory:** Manage projects, towers, unit types, availability, pricing, cost sheets, photos, videos, and floor plans.
-- **Lead management:** Track lead sources, owners, stages, follow-ups, customer preferences, and broker referrals. Supports saved views and bulk actions.
+- **Lead management:** Track lead sources, owners, stages, follow-ups, customer preferences, and broker referrals. Supports saved views, bulk actions, and phone-match suggestions before adding a lead.
 - **Site visits:** Schedule, confirm, reschedule, and record visit outcomes.
-- **Sales and bookings:** Share project or unit pages, create bookings, track payment milestones, manage registry checklists, and calculate commissions or incentives.
-- **Buyer and service portals:** Give customers access to booking information, project updates, and after-sales tickets with attachments.
-- **Team and reporting:** Manage roles, assignment, payroll, commissions, and operational dashboards.
+- **Sales and bookings:** Share project or unit pages, create bookings, track payment milestones, manage registry checklists, and calculate commissions or incentives. Admins can review link opens by lead, change link expiry, and disable links. New links expire after 30 days; existing links keep their previous no-expiry setting until changed.
+- **Buyer and service portals:** Give customers access to booking information, project updates, and after-sales tickets with attachments. Lead, booking, payment, Finance, and handover milestones appear in one Lead Number journey; internal lead activity stays staff-only.
+- **Possession checklist:** Admins track required booking documents and outstanding flat work before handover. Missing documents and open work block possession. Document waivers and work resolutions require a reason or note; buyers can view checklist progress in their portal. The Home owners tab links each property to its checklist.
+- **Team and reporting:** Manage roles, assignment, payroll, commissions, and operational dashboards. Staff can request leave; admins approve or reject requests. Approved dates appear in attendance. Payroll CSV exports current base salary and recorded attendance for a selected month, without deductions or net-pay calculations.
 - **AI and messaging:** Optional Gemini AI assistance, WhatsApp Cloud API messaging, and LeadSathi webhook integration.
 - **Tenant support:** Tenant resolution and subscription controls for multi-company deployments.
 
@@ -200,6 +201,17 @@ A Docker Compose deployment is provided in `docker-compose.yml`:
    ```
 
 The API serves the built client when `client/dist` exists. Keep PostgreSQL and port `4100` private to the application host/network. For a new SaaS deployment, start the database and build the app image first, then initialize the master catalog and initial platform account before starting the app.
+
+For Finance rollout, set a separate, stable `FINANCE_DATA_KEY` (32+ characters) and working `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` in the deployment environment. Then run the Finance preflight inside the app container. It checks the Finance tables in the default database and every ready SaaS workspace without printing secrets:
+
+```bash
+docker compose exec app npm run finance:preflight -- --verify-smtp
+docker compose exec app npm run finance:preflight -- --send-test=your-test-inbox@example.com
+```
+
+The second command sends one test email. Check its arrival in the inbox before relying on customer reminders. On a PM2 deployment, run the same `npm run finance:preflight` commands from `server/` after configuring `server/.env`.
+
+Finance admins can record part payments on an EMI or an advance against the loan. Advance money fills the oldest unpaid EMI first, then upcoming EMIs; the original flat-interest schedule remains unchanged. Each receipt records the payment date, amount, late fee, mode, reference, operator, and allocation across EMIs. Admins can close a loan with a documented final payment, interest waiver, and late-fee waiver. Outstanding principal cannot be waived. Receipts, allocations, and closure records are protected from updates and deletes in the database; the customer EMI portal shows the same payment history. Deploy the database migration before using these controls.
 
 ```bash
 docker compose up -d --wait db

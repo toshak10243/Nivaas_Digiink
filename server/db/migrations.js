@@ -55,6 +55,17 @@ export async function runMigrations(db = pool) {
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS whatsapp_consent_updated_at timestamptz;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS campaign_name text;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS meta_contact_id text;
+    ALTER TABLE share_links ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+    ALTER TABLE share_links ALTER COLUMN expires_at SET DEFAULT (now() + interval '30 days');
+    ALTER TABLE share_links ADD COLUMN IF NOT EXISTS disabled_at timestamptz;
+    ALTER TABLE share_links ADD COLUMN IF NOT EXISTS disabled_by uuid REFERENCES users(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS share_links_org_lead ON share_links(org_id,lead_id,created_at DESC);
+    CREATE TABLE IF NOT EXISTS share_link_opens (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      share_link_id uuid NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+      opened_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS share_link_opens_link_time ON share_link_opens(share_link_id,opened_at DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS leads_meta_contact_unique ON leads(org_id,source,meta_contact_id) WHERE meta_contact_id IS NOT NULL;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS adset_name text;
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS ad_name text;
@@ -185,6 +196,35 @@ export async function runMigrations(db = pool) {
       created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS booking_documents_booking ON booking_documents(booking_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS possession_requirements (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+      category text NOT NULL CHECK (category IN ('allotment','agreement','payment','noc','identity','registry','other')),
+      label text NOT NULL,
+      waived_at timestamptz,
+      waived_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      waiver_reason text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (booking_id,category)
+    );
+    CREATE TABLE IF NOT EXISTS possession_work_items (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+      title text NOT NULL,
+      detail text,
+      status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')),
+      resolution_note text,
+      created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      resolved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      resolved_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS possession_work_booking ON possession_work_items(booking_id,status,created_at);
+    INSERT INTO possession_requirements (booking_id,category,label)
+      SELECT b.id,x.category,x.label FROM bookings b CROSS JOIN (VALUES
+        ('agreement','Sale agreement'),('registry','Registered deed'),('noc','No objection certificate')) x(category,label)
+      WHERE true
+      ON CONFLICT (booking_id,category) DO NOTHING;
 
     -- AI Sales Handover Memory
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS handover_summary jsonb DEFAULT '{}'::jsonb;
@@ -294,6 +334,15 @@ export async function runMigrations(db = pool) {
     ALTER TABLE bookings ALTER COLUMN lead_id SET NOT NULL;
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS possession_date date;
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booking_origin text NOT NULL DEFAULT 'sale';
+    CREATE TABLE IF NOT EXISTS booking_events (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+      actor_id uuid REFERENCES users(id) ON DELETE SET NULL,
+      kind text NOT NULL CHECK (kind IN ('status','handover','registry')),
+      detail text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS booking_events_booking ON booking_events(booking_id,created_at DESC);
     DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bookings_origin_valid') THEN
         ALTER TABLE bookings ADD CONSTRAINT bookings_origin_valid CHECK (booking_origin IN ('sale','home_owner'));
@@ -370,6 +419,23 @@ export async function runMigrations(db = pool) {
     UPDATE users SET joining_date = created_at::date WHERE joining_date IS NULL;
     ALTER TABLE users ALTER COLUMN joining_date SET DEFAULT current_date;
     ALTER TABLE users ALTER COLUMN joining_date SET NOT NULL;
+    CREATE TABLE IF NOT EXISTS hr_leave_requests (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      start_day date NOT NULL,
+      end_day date NOT NULL,
+      leave_type text NOT NULL CHECK (leave_type IN ('annual','sick','casual','unpaid','other')),
+      reason text NOT NULL,
+      status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),
+      decided_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      decided_at timestamptz,
+      decision_note text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      CHECK (end_day >= start_day)
+    );
+    CREATE INDEX IF NOT EXISTS hr_leave_org_status ON hr_leave_requests(org_id,status,created_at DESC);
+    CREATE INDEX IF NOT EXISTS hr_leave_user_dates ON hr_leave_requests(user_id,start_day,end_day);
     CREATE TABLE IF NOT EXISTS hr_attendance (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -377,10 +443,12 @@ export async function runMigrations(db = pool) {
       day date NOT NULL,
       status text NOT NULL CHECK (status IN ('present','absent','half_day','leave')),
       marked_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      leave_request_id uuid REFERENCES hr_leave_requests(id) ON DELETE SET NULL,
       updated_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (org_id,user_id,day)
     );
     CREATE INDEX IF NOT EXISTS hr_attendance_org_day ON hr_attendance(org_id,day);
+    ALTER TABLE hr_attendance ADD COLUMN IF NOT EXISTS leave_request_id uuid REFERENCES hr_leave_requests(id) ON DELETE SET NULL;
     CREATE TABLE IF NOT EXISTS hr_appraisals (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -470,11 +538,59 @@ export async function runMigrations(db = pool) {
       recorded_by uuid REFERENCES users(id) ON DELETE SET NULL,
       created_at timestamptz NOT NULL DEFAULT now()
     );
+    CREATE TABLE IF NOT EXISTS finance_receipts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE RESTRICT,
+      request_id uuid,
+      kind text NOT NULL DEFAULT 'payment' CHECK (kind IN ('payment','settlement')),
+      amount numeric(14,2) NOT NULL CHECK (amount > 0),
+      late_fee_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_amount >= 0 AND late_fee_amount <= amount),
+      paid_on date NOT NULL,
+      mode text NOT NULL,
+      reference text,
+      note text,
+      recorded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (org_id,request_id)
+    );
+    CREATE INDEX IF NOT EXISTS finance_receipts_loan ON finance_receipts(loan_id,created_at DESC);
+    CREATE TABLE IF NOT EXISTS finance_allocations (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      receipt_id uuid NOT NULL REFERENCES finance_receipts(id) ON DELETE RESTRICT,
+      installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE RESTRICT,
+      principal_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (principal_amount >= 0),
+      interest_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (interest_amount >= 0),
+      CHECK (principal_amount + interest_amount > 0),
+      UNIQUE (receipt_id,installment_id)
+    );
+    CREATE INDEX IF NOT EXISTS finance_allocations_installment ON finance_allocations(installment_id);
+    CREATE TABLE IF NOT EXISTS finance_loan_closures (
+      loan_id uuid PRIMARY KEY REFERENCES finance_loans(id) ON DELETE RESTRICT,
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      final_receipt_id uuid REFERENCES finance_receipts(id) ON DELETE RESTRICT,
+      waived_interest numeric(14,2) NOT NULL DEFAULT 0 CHECK (waived_interest >= 0),
+      late_fee_due numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_due >= 0),
+      waived_late_fee numeric(14,2) NOT NULL DEFAULT 0 CHECK (waived_late_fee >= 0),
+      reason text NOT NULL,
+      closed_on date NOT NULL,
+      closed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS finance_waiver_allocations (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      loan_id uuid NOT NULL REFERENCES finance_loan_closures(loan_id) ON DELETE RESTRICT,
+      installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE RESTRICT,
+      interest_amount numeric(14,2) NOT NULL CHECK (interest_amount > 0),
+      UNIQUE (loan_id,installment_id)
+    );
+    ALTER TABLE finance_loan_closures ADD COLUMN IF NOT EXISTS late_fee_due numeric(14,2) NOT NULL DEFAULT 0;
     CREATE TABLE IF NOT EXISTS finance_documents (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
       loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE CASCADE,
       payment_id uuid REFERENCES finance_payments(id) ON DELETE SET NULL,
+      receipt_id uuid REFERENCES finance_receipts(id) ON DELETE RESTRICT,
       category text NOT NULL CHECK (category IN ('identity','agreement','cheque','bank','receipt','other')),
       title text NOT NULL,
       file_name text NOT NULL,
@@ -485,6 +601,39 @@ export async function runMigrations(db = pool) {
       created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS finance_documents_loan ON finance_documents(loan_id,created_at DESC);
+    ALTER TABLE finance_documents ADD COLUMN IF NOT EXISTS receipt_id uuid REFERENCES finance_receipts(id) ON DELETE RESTRICT;
+    INSERT INTO finance_receipts (id,org_id,loan_id,kind,amount,late_fee_amount,paid_on,mode,reference,recorded_by,created_at)
+      SELECT fp.id,fp.org_id,fi.loan_id,'payment',fp.amount,fp.late_fee,fp.paid_on,fp.mode,fp.reference,fp.recorded_by,fp.created_at
+      FROM finance_payments fp JOIN finance_installments fi ON fi.id=fp.installment_id
+      ON CONFLICT (id) DO NOTHING;
+    INSERT INTO finance_allocations (receipt_id,installment_id,principal_amount,interest_amount)
+      SELECT fp.id,fp.installment_id,
+        LEAST(fi.principal_due,GREATEST(0,fp.amount-fp.late_fee-LEAST(fi.interest_due,fp.amount-fp.late_fee))),
+        LEAST(fi.interest_due,fp.amount-fp.late_fee)
+      FROM finance_payments fp JOIN finance_installments fi ON fi.id=fp.installment_id
+      WHERE fp.amount > fp.late_fee
+      ON CONFLICT (receipt_id,installment_id) DO NOTHING;
+    UPDATE finance_documents SET receipt_id=payment_id WHERE payment_id IS NOT NULL AND receipt_id IS NULL;
+    INSERT INTO finance_loan_closures (loan_id,org_id,final_receipt_id,reason,closed_on,closed_by)
+      SELECT f.id,f.org_id,last_receipt.id,'Migrated closed loan: scheduled EMIs paid',
+        COALESCE(last_receipt.paid_on,CURRENT_DATE),last_receipt.recorded_by
+      FROM finance_loans f
+      LEFT JOIN LATERAL (SELECT id,paid_on,recorded_by FROM finance_receipts
+        WHERE loan_id=f.id ORDER BY paid_on DESC,created_at DESC,id DESC LIMIT 1) last_receipt ON true
+      WHERE f.status='closed' ON CONFLICT (loan_id) DO NOTHING;
+    CREATE OR REPLACE FUNCTION reject_finance_ledger_change() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      RAISE EXCEPTION 'Finance ledger entries cannot be changed or deleted';
+    END $$;
+    DO $$
+    DECLARE table_name text;
+    BEGIN
+      FOREACH table_name IN ARRAY ARRAY['finance_payments','finance_receipts','finance_allocations','finance_loan_closures','finance_waiver_allocations'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='finance_ledger_immutable' AND tgrelid=to_regclass(table_name)) THEN
+          EXECUTE format('CREATE TRIGGER finance_ledger_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION reject_finance_ledger_change()', table_name);
+        END IF;
+      END LOOP;
+    END $$;
     CREATE TABLE IF NOT EXISTS finance_reminder_deliveries (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,

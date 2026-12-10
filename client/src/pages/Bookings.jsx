@@ -3,7 +3,8 @@ import { api } from '../api/index.js';
 import { Icon, Pill, Drawer, Field, Seg, useLoad, Loading, Empty } from '../components/ui.jsx';
 import { money, inr, date, phone } from '../lib/format.js';
 import DocPreviewModal from '../components/DocPreviewModal.jsx';
-import LeadHistory from '../components/LeadHistory.jsx';
+import BuyerTimeline from '../components/BuyerTimeline.jsx';
+import PossessionChecklist from '../components/PossessionChecklist.jsx';
 
 export default function Bookings({ me, say, go, params }) {
   const [rows, reload] = useLoad(() => api.get('/api/bookings'), []);
@@ -86,7 +87,7 @@ function BookingDrawer({ id, me, say, onClose, onChange }) {
       {importedOwner && <div className="note">This home ownership was added by an admin. Its sale amount and payment schedule were not recorded.</div>}
       <div className="minirow"><Icon name="user" /><span style={{ flex: 1 }}>{b.customer_name} · <span className="mono">{phone(b.customer_phone)}</span>{b.customer_email ? ` · ${b.customer_email}` : ''}</span></div>
       <div className="minirow"><Icon name="briefcase" /><span style={{ flex: 1 }}>Sold by {b.sold_by_name || '—'}{b.broker_name ? ` with broker ${b.broker_name}` : ''}</span></div>
-      <LeadHistory history={b.lead_history} leadNumber={b.lead_number} />
+      <BuyerTimeline timeline={b.timeline} leadNumber={b.lead_number} />
 
       {!importedOwner && <div><div className="eyebrow" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <span>Payment schedule</span>
@@ -147,6 +148,8 @@ function BookingDrawer({ id, me, say, onClose, onChange }) {
         </div>
       </div>
 
+      <PossessionChecklist booking={b} admin={admin} say={say} refresh={refresh} />
+
       {/* Feature 10: AI Registry Day Manager */}
       <RegistryDayManager b={b} me={me} say={say} refresh={refresh} />
 
@@ -157,7 +160,7 @@ function BookingDrawer({ id, me, say, onClose, onChange }) {
       {admin && <div className="drawer-actions">
         {b.status === 'booked' && <button className="btn" onClick={() => status('agreement')}>Agreement signed</button>}
         {['booked', 'agreement'].includes(b.status) && <button className="btn" onClick={() => status('registered')}>Registered</button>}
-        {b.status === 'registered' && <button className="btn" onClick={() => status('possession')}>Possession given</button>}
+        {b.status === 'registered' && <button className="btn" disabled={!b.possession_checklist?.ready} onClick={() => status('possession')}>Possession given</button>}
         {['booked', 'agreement'].includes(b.status) && <button className="btn ghost danger" onClick={() => status('cancelled')}>Cancel booking</button>}
       </div>}
 
