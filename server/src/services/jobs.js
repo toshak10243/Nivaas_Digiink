@@ -41,12 +41,14 @@ async function ticketSla() {
 export async function financeEmiReminders() {
   const rows = await many(`SELECT fi.id AS installment_id,fi.due_date::text AS due_date,fi.amount_due,
       f.id AS loan_id,f.org_id,f.customer_id,f.applicant_name,f.applicant_phone,f.whatsapp_consent,
+      customer.email AS customer_email,customer.active AS customer_active,
       u.unit_no,
       CASE WHEN fi.due_date < (now() at time zone 'Asia/Kolkata')::date THEN 'overdue'
            WHEN fi.due_date = (now() at time zone 'Asia/Kolkata')::date + 1 THEN 'before_1'
            ELSE 'before_3' END AS kind
     FROM finance_installments fi JOIN finance_loans f ON f.id=fi.loan_id
     JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
+    JOIN users customer ON customer.id=f.customer_id
     LEFT JOIN finance_payments fp ON fp.installment_id=fi.id
     WHERE f.status='active' AND fp.id IS NULL AND
       (fi.due_date < (now() at time zone 'Asia/Kolkata')::date OR
@@ -62,6 +64,35 @@ export async function financeEmiReminders() {
       await notify(item.org_id,item.customer_id,'payment',
         `${item.kind === 'overdue' ? 'Overdue' : 'Upcoming'} EMI for ${item.unit_no}: ₹${Number(item.amount_due).toLocaleString('en-IN')} due ${item.due_date}.`,
         '/finance-portal');
+    }
+    const emailReservation = await one(`INSERT INTO finance_reminder_deliveries (org_id,installment_id,kind,channel,status)
+      VALUES ($1,$2,$3,'email','sending') ON CONFLICT (installment_id,kind,channel)
+      DO UPDATE SET status='sending',error=NULL,updated_at=now()
+      WHERE finance_reminder_deliveries.status='failed'
+        AND finance_reminder_deliveries.updated_at < now()-interval '1 hour' RETURNING id`,
+    [item.org_id,item.installment_id,item.kind]);
+    if (emailReservation) {
+      try {
+        if (!item.customer_active || !item.customer_email) {
+          await q(`UPDATE finance_reminder_deliveries SET status='skipped',error=$2,updated_at=now() WHERE id=$1`,
+            [emailReservation.id,!item.customer_active ? 'Customer login is inactive' : 'No customer email']);
+        } else {
+          if (!config.smtp.host || !config.smtp.user || !config.smtp.pass) throw new Error('SMTP is not configured for EMI reminders');
+          const amount = `INR ${Number(item.amount_due).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+          const subject = item.kind === 'overdue' ? `Overdue EMI for ${item.unit_no}` : `EMI reminder for ${item.unit_no}`;
+          const timing = item.kind === 'overdue' ? 'is overdue' : `is due on ${item.due_date}`;
+          const sent = await sendEmail({ to: item.customer_email, subject,
+            text: `Hello ${item.applicant_name},\n\nYour EMI of ${amount} for flat ${item.unit_no} ${timing}. Sign in to Nivaas and open My EMIs for your schedule and receipts.${item.kind === 'overdue' ? ' A late fee may apply.' : ''}\n\nNivaas` });
+          if (!sent?.ok || sent.simulated) throw new Error(sent?.error || 'SMTP did not send the EMI reminder');
+          await q(`UPDATE finance_reminder_deliveries SET status='sent',external_id=$2,updated_at=now() WHERE id=$1`,
+            [emailReservation.id,sent.messageId || null]);
+        }
+      } catch (error) {
+        await q(`UPDATE finance_reminder_deliveries SET status='failed',error=$2,updated_at=now() WHERE id=$1`,
+          [emailReservation.id,String(error.message).slice(0,1000)]);
+        await notify(item.org_id,null,'payment',`EMI email reminder failed for ${item.unit_no}: ${String(error.message).slice(0,220)}`,
+          `/finance/${item.loan_id}`);
+      }
     }
     const reservation = await one(`INSERT INTO finance_reminder_deliveries (org_id,installment_id,kind,channel,status)
       VALUES ($1,$2,$3,'whatsapp','sending') ON CONFLICT (installment_id,kind,channel)

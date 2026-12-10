@@ -16,6 +16,12 @@ export function installWorkflowProviders(record) {
         return Response.json({ data: [{
           name: 'integration_visit_reminder', language: 'en', status: 'APPROVED',
           components: [{ type: 'BODY', text: 'Hello {{1}}, visit {{2}} on {{3}}. Address: {{4}}. Map: {{5}}' }],
+        }, {
+          name: 'integration_emi_reminder', language: 'en', status: 'APPROVED',
+          components: [{ type: 'BODY', text: 'Hello {{1}}, EMI for {{2}} is due {{3}}: {{4}}' }],
+        }, {
+          name: 'integration_emi_overdue', language: 'en', status: 'APPROVED',
+          components: [{ type: 'BODY', text: 'Hello {{1}}, EMI for {{2}} was due {{3}}: {{4}}' }],
         }] });
       }
       if (target.pathname.endsWith('/messages')) {

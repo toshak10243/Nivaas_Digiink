@@ -490,13 +490,16 @@ export async function runMigrations(db = pool) {
       org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
       installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE CASCADE,
       kind text NOT NULL CHECK (kind IN ('before_3','before_1','overdue')),
-      channel text NOT NULL CHECK (channel IN ('whatsapp','sms','in_app')),
+      channel text NOT NULL CHECK (channel IN ('whatsapp','sms','email','in_app')),
       status text NOT NULL CHECK (status IN ('sending','sent','failed','skipped')),
       error text,
       external_id text,
       updated_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (installment_id,kind,channel)
     );
+    ALTER TABLE finance_reminder_deliveries DROP CONSTRAINT IF EXISTS finance_reminder_deliveries_channel_check;
+    ALTER TABLE finance_reminder_deliveries ADD CONSTRAINT finance_reminder_deliveries_channel_check
+      CHECK (channel IN ('whatsapp','sms','email','in_app'));
   `);
   await privatizeLegacyUploads(db);
   console.log('✓ Database migrations applied');

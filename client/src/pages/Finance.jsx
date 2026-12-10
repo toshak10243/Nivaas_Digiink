@@ -31,7 +31,7 @@ function BusinessFinance({ me, say }) {
       <div className="card" style={{ padding: 18 }}><small className="muted">Total collected</small><h2>{inr(data.summary.total_collected)}</h2></div>
       <div className="card" style={{ padding: 18 }}><small className="muted">EMIs pending</small><h2>{inr(data.summary.total_pending)}</h2></div>
     </div>
-    <div className="note" style={{ marginBottom: 20 }}>EMI reminders appear in the app. WhatsApp delivery needs approved EMI templates and customer opt-in. SMS delivery will be connected after the SMS provider is supplied.</div>
+    <div className="note" style={{ marginBottom: 20 }}>EMI reminders appear in the app and are emailed when SMTP is configured. WhatsApp delivery needs approved EMI templates and customer opt-in.</div>
     <div className="card" style={{ marginBottom: 20 }}><div className="card-h"><h3>Overdue customers</h3><span className="muted">{data.summary.overdue_customers.length}</span></div>
       {data.summary.overdue_customers.length ? <div className="list">{data.summary.overdue_customers.map(loan => <button className="lrow btnrow" key={loan.id} onClick={() => setSelected(loan.id)}><Icon name="alert" /><div style={{ flex: 1 }}><b>{loan.applicant_name}</b><small className="muted">{loan.unit_no} · {loan.project_name} · {loan.lead_number}</small></div><span>{loan.overdue_count} overdue · {inr(loan.pending)} pending</span></button>)}</div>
         : <div className="card-b muted">No overdue EMIs.</div>}</div>
