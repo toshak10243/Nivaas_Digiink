@@ -79,6 +79,12 @@ before(async () => {
   process.env.GEMINI_API_KEY = '';
   process.env.WA_VISIT_REMINDER_TEMPLATE = 'integration_visit_reminder';
   process.env.WA_VISIT_REMINDER_TEMPLATE_LANG = 'en';
+  process.env.WA_EMI_REMINDER_TEMPLATE = 'integration_emi_reminder';
+  process.env.WA_EMI_OVERDUE_TEMPLATE = 'integration_emi_overdue';
+  process.env.WA_EMI_TEMPLATE_LANG = 'en';
+  process.env.SMTP_HOST = 'smtp.integration.test';
+  process.env.SMTP_USER = 'mock-smtp-user';
+  process.env.SMTP_PASS = 'mock-smtp-password';
   process.env.NODE_ENV = 'test';
   process.env.WHATSAPP_WEBHOOK_ENABLED = 'true';
   uploadDir = await mkdtemp(path.join(os.tmpdir(), 'nivaas-integration-'));
@@ -1503,11 +1509,14 @@ test('builder finance keeps the booking Lead Number, protects identity data and 
   assert.equal(customerAfter.data[0].installments[0].status, 'paid');
   assert.equal(customerAfter.data[0].installments[0].reference, 'UTR-FIN-101');
   const { financeEmiReminders } = await import('../src/services/jobs.js');
-  await financeEmiReminders();
+  const restoreFinanceProviders = installWorkflowProviders(() => {});
+  try { await financeEmiReminders(); }
+  finally { restoreFinanceProviders(); }
   const reminderRows = (await fixturePool.query(`SELECT kind,channel,status FROM finance_reminder_deliveries
     WHERE org_id=$1 AND installment_id=$2`, [fixtures.org.id,detail.data.installments[1].id])).rows;
   assert.ok(reminderRows.some(row => row.kind === 'overdue' && row.channel === 'in_app' && row.status === 'sent'));
   assert.ok(reminderRows.some(row => row.kind === 'overdue' && row.channel === 'whatsapp' && row.status === 'skipped'));
+  assert.ok(reminderRows.some(row => row.kind === 'overdue' && row.channel === 'email' && row.status === 'sent'));
   await financeEmiReminders();
   assert.equal((await fixturePool.query(`SELECT count(*)::int AS n FROM finance_reminder_deliveries WHERE installment_id=$1`,
     [detail.data.installments[1].id])).rows[0].n, reminderRows.length, 'reminders must be idempotent');
@@ -1547,4 +1556,72 @@ test('finance registration creates a customer EMI login when the booking has non
   assert.equal(mine.data[0].lead_number, lead.lead_number);
   assert.equal(mine.data[0].installments.length, 24);
   assert.equal(mine.data[0].applicant, undefined);
+});
+
+test('upcoming EMI sends one email and one approved WhatsApp template', async () => {
+  const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0,10);
+  const tomorrowIst = new Date(Date.now() + 330 * 60_000 + 86_400_000).toISOString().slice(0,10);
+  const typeId = (await fixturePool.query('SELECT id FROM unit_types WHERE project_id=$1 LIMIT 1', [fixtures.project.id])).rows[0].id;
+  const unitId = (await fixturePool.query(`INSERT INTO units (project_id,unit_type_id,unit_no,floor,status)
+    VALUES ($1,$2,'FIN-103',1,'booked') RETURNING id`, [fixtures.project.id,typeId])).rows[0].id;
+  const lead = (await fixturePool.query(`INSERT INTO leads (org_id,project_id,unit_id,name,phone,stage)
+    VALUES ($1,$2,$3,'Reminder Buyer','919977770003','booked') RETURNING id`,
+  [fixtures.org.id,fixtures.project.id,unitId])).rows[0];
+  const bookingId = (await fixturePool.query(`INSERT INTO bookings (org_id,unit_id,lead_id,customer_id,deal_value,booking_date,status)
+    VALUES ($1,$2,$3,$4,500000,$5,'booked') RETURNING id`,
+  [fixtures.org.id,unitId,lead.id,fixtures.users.customerTwo.id,todayIst])).rows[0].id;
+  const plan = await api('/api/finance/plans', { token: tokens.admin, method: 'POST', body: {
+    name: 'One month reminder test', months: 1, annual_rate: 12, down_payment_pct: 20,
+  } });
+  assert.equal(plan.response.status, 201, JSON.stringify(plan.data));
+  const created = await api('/api/finance/loans', { token: tokens.admin, method: 'POST', body: {
+    booking_id: bookingId, plan_id: plan.data.id, first_due_date: tomorrowIst,
+    name: 'Reminder Buyer', phone: '919977770003', email: fixtures.users.customerTwo.email,
+    pan: 'ABCDE1234F', aadhaar: '123456789012', address: '103 Finance Road, Jaipur', monthly_income: 75000,
+    bank_name: 'Test Bank', bank_account: '123456789012', bank_ifsc: 'TEST0123456', whatsapp_consent: true,
+  } });
+  assert.equal(created.response.status, 201, JSON.stringify(created.data));
+  const senders = (await fixturePool.query(`UPDATE wa_numbers SET waba_id='finance-test-waba',access_token='mock-token'
+    WHERE org_id=$1 RETURNING id`, [fixtures.org.id])).rows;
+  if (!senders.length) await fixturePool.query(`INSERT INTO wa_numbers (org_id,phone_number_id,waba_id,access_token)
+    VALUES ($1,'finance-test-phone','finance-test-waba','mock-token')`, [fixtures.org.id]);
+  const events = [];
+  const restore = installWorkflowProviders(event => events.push(event));
+  try {
+    const { financeEmiReminders } = await import('../src/services/jobs.js');
+    await financeEmiReminders();
+    await financeEmiReminders();
+  } finally { restore(); }
+  const rows = (await fixturePool.query(`SELECT kind,channel,status,external_id FROM finance_reminder_deliveries
+    WHERE installment_id=(SELECT id FROM finance_installments WHERE loan_id=$1) ORDER BY channel`, [created.data.id])).rows;
+  assert.deepEqual(rows.map(row => [row.kind,row.channel,row.status]),
+    [['before_1','email','sent'],['before_1','in_app','sent'],['before_1','whatsapp','sent']]);
+  assert.ok(rows.find(row => row.channel === 'email').external_id);
+  const outgoing = events.filter(event => event.channel === 'whatsapp' && event.payload?.type === 'template');
+  assert.equal(outgoing.length, 1);
+  assert.equal(outgoing[0].payload.to, '919977770003');
+  assert.equal(outgoing[0].payload.template.name, 'integration_emi_reminder');
+  assert.deepEqual(outgoing[0].payload.template.components[0].parameters.map(param => param.text),
+    ['Reminder Buyer','FIN-103',tomorrowIst,'404000.00']);
+  const { config } = await import('../src/config.js');
+  const smtpHost = config.smtp.host;
+  try {
+    config.smtp.host = '';
+    await fixturePool.query(`UPDATE finance_reminder_deliveries SET status='failed',updated_at=now()-interval '2 hours'
+      WHERE installment_id=(SELECT id FROM finance_installments WHERE loan_id=$1) AND channel='email'`, [created.data.id]);
+    const { financeEmiReminders } = await import('../src/services/jobs.js');
+    await financeEmiReminders();
+    const failedEmail = (await fixturePool.query(`SELECT status,error FROM finance_reminder_deliveries
+      WHERE installment_id=(SELECT id FROM finance_installments WHERE loan_id=$1) AND channel='email'`, [created.data.id])).rows[0];
+    assert.equal(failedEmail.status, 'failed');
+    assert.match(failedEmail.error, /SMTP is not configured/);
+  } finally { config.smtp.host = smtpHost; }
+  await fixturePool.query(`UPDATE finance_reminder_deliveries SET updated_at=now()-interval '2 hours'
+    WHERE installment_id=(SELECT id FROM finance_installments WHERE loan_id=$1) AND channel='email'`, [created.data.id]);
+  const restoreRetryProviders = installWorkflowProviders(() => {});
+  try { await (await import('../src/services/jobs.js')).financeEmiReminders(); }
+  finally { restoreRetryProviders(); }
+  const retriedEmail = (await fixturePool.query(`SELECT status FROM finance_reminder_deliveries
+    WHERE installment_id=(SELECT id FROM finance_installments WHERE loan_id=$1) AND channel='email'`, [created.data.id])).rows[0];
+  assert.equal(retriedEmail.status, 'sent');
 });

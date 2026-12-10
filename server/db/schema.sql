@@ -518,7 +518,7 @@ CREATE TABLE IF NOT EXISTS finance_reminder_deliveries (
   org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE CASCADE,
   kind text NOT NULL CHECK (kind IN ('before_3','before_1','overdue')),
-  channel text NOT NULL CHECK (channel IN ('whatsapp','sms','in_app')),
+  channel text NOT NULL CHECK (channel IN ('whatsapp','sms','email','in_app')),
   status text NOT NULL CHECK (status IN ('sending','sent','failed','skipped')),
   error text,
   external_id text,

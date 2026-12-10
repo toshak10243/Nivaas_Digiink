@@ -120,7 +120,7 @@ The complete variable list and defaults are documented in [`server/.env.example`
 | `META_APP_SECRET` and `META_VERIFY_TOKEN` | Required with strong values when WhatsApp webhooks are enabled |
 | `WA_INTRO_TEMPLATE` and `WA_TEMPLATE_LANG` | Approved WhatsApp introduction template settings |
 | `WA_EMI_REMINDER_TEMPLATE`, `WA_EMI_OVERDUE_TEMPLATE`, `WA_EMI_TEMPLATE_LANG` | Approved four-parameter WhatsApp templates for EMI reminders and overdue notices |
-| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | Optional email delivery settings |
+| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Transactional email settings, including Finance EMI reminders; missing settings leave EMI emails failed and retryable |
 
 Use strong unique secrets in deployed environments. Do not commit `.env` files or provider credentials.
 
