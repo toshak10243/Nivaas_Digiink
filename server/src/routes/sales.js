@@ -21,6 +21,8 @@ import { protectCustomerFields, protectCustomerRows } from '../lib/privacy.js';
 import { signPrivateUrl } from './private-files.js';
 import { privateUpload, verifyUploadedFiles, privateFileKey } from './projects.js';
 import { leadHistory } from '../services/lead-history.js';
+import { buyerTimeline } from '../services/buyer-timeline.js';
+import { possessionChecklist } from '../services/possession-checklist.js';
 import { prioritizeLead } from '../../../shared/lead-priority.js';
 
 const r = Router();
@@ -175,6 +177,20 @@ r.post('/leads/import', allow('admin'), h(async (req, res) => {
   res.json({ imported: inserted.length, skipped_duplicates: prepared.filter(row => row.status === 'duplicate').length + candidates.length - inserted.length, invalid: prepared.filter(row => row.status === 'invalid').length });
 }));
 
+r.get('/leads/duplicates', allow('admin', 'sales', 'broker'), h(async (req,res) => {
+  const normalized = meta.normPhone(validPhone(req.query.phone, 'Phone', { optional: false }));
+  if (normalized.length < 10 || normalized.length > 15) throw fail(400, 'Enter a valid phone number');
+  const s = scope(req.user,'l',3);
+  const matches = await many(`SELECT l.id,l.lead_number,l.name,l.stage,l.created_at,p.name AS project_name
+    FROM leads l LEFT JOIN projects p ON p.id=l.project_id
+    WHERE l.org_id=$1 AND l.phone=$2${s.sql} ORDER BY l.created_at DESC LIMIT 5`,
+  [req.user.org,normalized,...s.vals]);
+  const other = req.user.role === 'admin' ? false : !!await one(`SELECT 1 FROM leads l
+    WHERE l.org_id=$1 AND l.phone=$2${req.user.role === 'sales' ? ' AND l.assigned_to IS DISTINCT FROM $3' : ' AND l.assigned_to IS DISTINCT FROM $3 AND l.broker_id IS DISTINCT FROM $3'} LIMIT 1`,
+  [req.user.org,normalized,req.user.id]);
+  res.json({ matches,other_match_exists:other });
+}));
+
 r.get('/leads/:id', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   const l = await leadFor(req.user, req.params.id);
   const [events, visits, chats, shares, assigned, broker, project, unit] = await Promise.all([
@@ -193,7 +209,10 @@ r.get('/leads/:id', allow('admin', 'sales', 'broker'), h(async (req, res) => {
   const documents = (await many(`SELECT id, title, file_name, mime_type, size_bytes, created_at FROM lead_documents
     WHERE org_id = $1 AND lead_id = $2 ORDER BY created_at DESC`, [req.user.org, l.id]))
     .map(document => ({ ...document, url: signPrivateUrl('lead-documents', document.id, req.user.org, 3600) }));
-  res.json({ ...protectCustomerFields({ ...l, ...prioritySignals, ...prioritizeLead({ ...l, ...prioritySignals }) }, req.user.role), events, visits: protectCustomerRows(visits, req.user.role), chats, shares, documents, assigned, broker, project, unit });
+  res.json({ ...protectCustomerFields({ ...l, ...prioritySignals, ...prioritizeLead({ ...l, ...prioritySignals }) }, req.user.role), events, visits: protectCustomerRows(visits, req.user.role), chats, shares, documents, assigned, broker, project, unit,
+    timeline: await buyerTimeline(req.user.org,l.id,{ limited:req.user.role === 'broker',
+      salesId:req.user.role === 'sales' ? req.user.id : null,
+      brokerId:req.user.role === 'broker' ? req.user.id : null }) });
 }));
 
 r.post('/leads/:id/documents', allow('admin', 'sales', 'broker'), privateUpload.array('files', 10), verifyUploadedFiles, h(async (req, res) => {
@@ -585,8 +604,10 @@ r.post('/share', allow('admin', 'sales', 'broker'), h(async (req, res) => {
     const lead = await leadFor(req.user, lead_id);
     if (lead.project_id && lead.project_id !== p.id) throw fail(400, 'Lead must belong to the selected project');
   }
-  const existing = await one(`SELECT * FROM share_links WHERE created_by = $1 AND project_id = $2 AND unit_id IS NOT DISTINCT FROM $3 AND lead_id IS NOT DISTINCT FROM $4`,
-    [req.user.id, p.id, unit_id || null, lead_id || null]);
+  const existing = await one(`SELECT * FROM share_links WHERE org_id = $5 AND created_by = $1 AND project_id = $2
+    AND unit_id IS NOT DISTINCT FROM $3 AND lead_id IS NOT DISTINCT FROM $4
+    AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1`,
+    [req.user.id, p.id, unit_id || null, lead_id || null,req.user.org]);
   const link = existing || await one(`INSERT INTO share_links (org_id, created_by, project_id, unit_id, lead_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
     [req.user.org, req.user.id, p.id, unit_id || null, lead_id || null]);
   if (lead_id && !existing) await logLead(lead_id, req.user.id, 'share', `Created a ${unit_id ? 'unit' : 'project'} link`);
@@ -601,6 +622,7 @@ r.post('/share/:id/send-whatsapp', allow('admin', 'sales', 'broker'), h(async (r
     WHERE s.id = $1 AND s.org_id = $2 AND ($3 = 'admin' OR s.created_by = $4)`,
   [req.params.id, req.user.org, req.user.role, req.user.id]);
   if (!link || !link.lead_id) throw fail(404, 'Choose a lead and create a tracked link first');
+  if (link.disabled_at || (link.expires_at && new Date(link.expires_at) <= new Date())) throw fail(409, 'This link is disabled or expired. Create a new link before sending.');
   const lead = await leadFor(req.user, link.lead_id);
   if (lead.whatsapp_consent === 'opted_out') throw fail(409, 'This client opted out of WhatsApp messages');
   const chat = await one(`SELECT c.*, w.phone_number_id, w.access_token FROM chats c
@@ -645,10 +667,38 @@ r.post('/share/:id/send-whatsapp', allow('admin', 'sales', 'broker'), h(async (r
   res.json({ link_sent: true, media: results });
 }));
 r.get('/share', allow('admin', 'sales', 'broker'), h(async (req, res) => {
-  res.json(await many(`SELECT s.*, p.name AS project_name, u.unit_no, l.name AS lead_name FROM share_links s JOIN projects p ON p.id = s.project_id
+  res.json(await many(`SELECT s.*, p.name AS project_name, u.unit_no, l.name AS lead_name,l.lead_number,
+    COALESCE((SELECT json_agg(x.opened_at ORDER BY x.opened_at DESC) FROM
+      (SELECT opened_at FROM share_link_opens WHERE share_link_id=s.id ORDER BY opened_at DESC LIMIT 20) x),'[]'::json) AS recent_opens
+    FROM share_links s JOIN projects p ON p.id = s.project_id
                        LEFT JOIN units u ON u.id = s.unit_id LEFT JOIN leads l ON l.id = s.lead_id
-                       WHERE s.org_id = $1 ${req.user.role === 'admin' ? '' : 'AND s.created_by = $2'} ORDER BY s.created_at DESC LIMIT 100`,
+                       WHERE s.org_id = $1 ${req.user.role === 'admin' ? '' : 'AND s.created_by = $2'} ORDER BY s.created_at DESC`,
     req.user.role === 'admin' ? [req.user.org] : [req.user.org, req.user.id]));
+}));
+
+r.patch('/share/:id', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id,'Share link ID');
+  const body = req.body || {};
+  const keys = Object.keys(body);
+  if (keys.length !== 1 || !['expires_at','disabled'].includes(keys[0])) throw fail(400,'Set an expiry date or disable the link');
+  if (keys[0] === 'disabled') {
+    if (body.disabled !== true) throw fail(400,'A disabled link cannot be re-enabled');
+    const link = await one(`UPDATE share_links SET disabled_at=COALESCE(disabled_at,now()),disabled_by=COALESCE(disabled_by,$3)
+      WHERE id=$1 AND org_id=$2 RETURNING id,expires_at,disabled_at,disabled_by`,[req.params.id,req.user.org,req.user.id]);
+    if (!link) throw fail(404,'Share link not found');
+    return res.json(link);
+  }
+  let expiry = null;
+  if (body.expires_at !== null) {
+    if (typeof body.expires_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.expires_at)) throw fail(400,'Choose an expiry date');
+    dateValue(body.expires_at,'Expiry date',{ optional:false });
+    expiry = new Date(`${body.expires_at}T23:59:59+05:30`);
+    if (expiry <= new Date()) throw fail(400,'Expiry must be in the future');
+  }
+  const link = await one(`UPDATE share_links SET expires_at=$3 WHERE id=$1 AND org_id=$2 AND disabled_at IS NULL
+    RETURNING id,expires_at,disabled_at`,[req.params.id,req.user.org,expiry]);
+  if (!link) throw fail(404,'Active share link not found');
+  res.json(link);
 }));
 
 // ---------- chats (agent WhatsApp + AI twin) ----------
@@ -1012,8 +1062,13 @@ r.get('/bookings/:id', h(async (req, res) => {
   b.documents = (await many(`SELECT id, title, category, file_name, mime_type, size_bytes, created_at
     FROM booking_documents WHERE org_id = $1 AND booking_id = $2 ORDER BY created_at DESC`, [req.user.org, b.id]))
     .map(document => ({ ...document, url: signPrivateUrl('booking-documents', document.id, req.user.org, 3600) }));
+  b.possession_checklist = await possessionChecklist(req.user.org,b.id);
   b.commissions = req.user.role === 'customer' ? [] : await many(`SELECT c.*, u.name FROM commissions c JOIN users u ON u.id = c.user_id WHERE c.booking_id = $1 ${req.user.role === 'admin' ? '' : 'AND c.user_id = $2'}`, req.user.role === 'admin' ? [b.id] : [b.id, req.user.id]);
   if (['admin', 'sales'].includes(req.user.role)) b.lead_history = await leadHistory(req.user.org, b.lead_id);
+  b.timeline = await buyerTimeline(req.user.org,b.lead_id,{ customer:['customer','broker'].includes(req.user.role),
+    customerId:req.user.role === 'customer' ? req.user.id : null,
+    salesId:req.user.role === 'sales' ? req.user.id : null,
+    brokerId:req.user.role === 'broker' ? req.user.id : null });
   res.json(protectCustomerFields(b, req.user.role, 'customer_phone', 'customer_email'));
 }));
 
@@ -1137,11 +1192,12 @@ r.patch('/bookings/:id', allow('admin', 'sales'), h(async (req, res) => {
     throw fail(403, 'Only an admin can update handover and registry records');
   }
   if (registry_checklist !== undefined) validateRegistryChecklist(registry_checklist);
+  if (handover_status !== undefined && !['pending','ready','completed'].includes(handover_status)) throw fail(400,'Choose a valid handover status');
   const b = await tx(async t => {
     const found = await t.one(`SELECT unit_id FROM bookings WHERE id = $1 AND org_id = $2`, [req.params.id, req.user.org]);
     if (!found) throw fail(404, 'Booking not found');
     await t.one(`SELECT id FROM units WHERE id = $1 FOR UPDATE`, [found.unit_id]);
-    const cur = await t.one(`SELECT id, sold_by, unit_id, status FROM bookings WHERE id = $1 AND org_id = $2 FOR UPDATE`, [req.params.id, req.user.org]);
+    const cur = await t.one(`SELECT id, sold_by, unit_id, status, handover_status FROM bookings WHERE id = $1 AND org_id = $2 FOR UPDATE`, [req.params.id, req.user.org]);
     if (!cur) throw fail(404, 'Booking not found');
     if (req.user.role === 'sales' && cur.sold_by !== req.user.id) throw fail(404, 'Booking not found');
     const transitions = {
@@ -1154,15 +1210,31 @@ r.patch('/bookings/:id', allow('admin', 'sales'), h(async (req, res) => {
     if (status && status !== cur.status && !transitions[cur.status]?.includes(status)) {
       throw fail(409, `Booking cannot move from ${cur.status} to ${status}`);
     }
+    if (handover_status === 'completed' && status !== 'possession' && cur.status !== 'possession')
+      throw fail(409,'Complete possession before marking handover complete');
+    if (status === 'possession' || handover_status === 'completed') {
+      if (status === 'possession' && handover_status && handover_status !== 'completed') throw fail(400,'Possession completes handover');
+      const checklist = await possessionChecklist(req.user.org,cur.id,t);
+      if (!checklist.ready) throw fail(409,`Complete the possession checklist first: ${[
+        ...checklist.missing_documents,...checklist.open_work].join(', ')}`);
+    }
     const updated = await t.one(`UPDATE bookings SET
       status = COALESCE($3, status),
       notes = COALESCE($4, notes),
-      handover_status = COALESCE($5, handover_status),
+      handover_status = CASE WHEN $3='possession' THEN 'completed' ELSE COALESCE($5, handover_status) END,
+      possession_date = CASE WHEN $3='possession' THEN COALESCE(possession_date,current_date) ELSE possession_date END,
       handover_docs = COALESCE($6, handover_docs),
       registry_checklist = COALESCE($7, registry_checklist),
       updated_at = now()
       WHERE id = $1 AND org_id = $2 RETURNING *`,
       [cur.id, req.user.org, status, notes, handover_status, handover_docs ? JSON.stringify(handover_docs) : null, registry_checklist ? JSON.stringify(registry_checklist) : null]);
+    if (status && status !== cur.status) await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'status',$3)`,
+      [cur.id,req.user.id,`Status changed from ${cur.status} to ${status}`]);
+    if ((handover_status && handover_status !== cur.handover_status) || handover_docs !== undefined || status === 'possession')
+      await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'handover',$3)`,
+        [cur.id,req.user.id,`Handover ${status === 'possession' ? 'completed' : handover_status || cur.handover_status}${handover_docs !== undefined ? ' · documents updated' : ''}`]);
+    if (registry_checklist !== undefined) await t.q(`INSERT INTO booking_events (booking_id,actor_id,kind,detail) VALUES ($1,$2,'registry','Registry checklist updated')`,
+      [cur.id,req.user.id]);
     if (status === 'cancelled' && cur.status !== 'cancelled') {
       await t.q(`UPDATE units SET status = 'available', hold_by = NULL, hold_until = NULL, updated_at = now() WHERE id = $1`, [updated.unit_id]);
       await t.q(`UPDATE commissions SET status = 'void' WHERE booking_id = $1 AND status <> 'paid'`, [updated.id]);

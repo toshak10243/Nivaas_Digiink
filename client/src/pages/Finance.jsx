@@ -4,7 +4,7 @@ import { Icon, Modal, Field, useLoad, Loading, Empty, Pill } from '../components
 import { inr, date } from '../lib/format.js';
 
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0,10);
-const statusName = status => ({ paid: 'Paid', pending: 'Pending', overdue: 'Overdue' })[status] || status;
+const statusName = status => ({ paid: 'Paid', pending: 'Pending', overdue: 'Overdue', partial: 'Part paid', settled: 'Settled' })[status] || status;
 
 export default function Finance({ me, say, customer = false }) {
   return customer ? <CustomerFinance say={say} /> : <BusinessFinance me={me} say={say} />;
@@ -103,6 +103,8 @@ function RegisterModal({ bookings, plans, say, onClose, onSaved }) {
 function LoanModal({ id, admin, say, onClose }) {
   const [loan, reload] = useLoad(() => api.get(`/api/finance/loans/${id}`), [id]);
   const [pay, setPay] = useState(null);
+  const [advance, setAdvance] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [category, setCategory] = useState('identity');
   const [paymentId, setPaymentId] = useState('');
@@ -110,7 +112,7 @@ function LoanModal({ id, admin, say, onClose }) {
   if (!loan) return <Modal title="Finance customer" onClose={onClose} wide><Loading /></Modal>;
   const upload = async event => {
     const files = [...(event.target.files || [])]; if (!files.length) return;
-    const form = new FormData(); form.append('category',category); if (paymentId) form.append('payment_id',paymentId);
+    const form = new FormData(); form.append('category',category); if (paymentId) form.append('receipt_id',paymentId);
     files.forEach(file => form.append('files',file)); setUploading(true);
     try { await api.post(`/api/finance/loans/${id}/documents`,form); await reload(); say('Finance documents uploaded'); }
     catch (error) { say(error.message); } finally { setUploading(false); event.target.value = ''; }
@@ -120,40 +122,93 @@ function LoanModal({ id, admin, say, onClose }) {
     <div className="specs three"><div><span>Sale value</span><b>{inr(loan.sale_value)}</b></div><div><span>Down payment</span><b>{inr(loan.down_payment)}</b></div><div><span>Financed principal</span><b>{inr(loan.principal)}</b></div>
       <div><span>Flat interest</span><b>{inr(loan.total_interest)}</b></div><div><span>EMIs total</span><b>{inr(loan.total_due)}</b></div><div><span>Term</span><b>{loan.months} months</b></div></div>
     {loan.applicant && <p className="note">PAN ending {loan.applicant.pan.slice(-4)} · Aadhaar ending {loan.applicant.aadhaar.slice(-4)} · Bank account ending {loan.applicant.bank_account.slice(-4)} · Monthly income {inr(loan.applicant.monthly_income)}</p>}
-    <h3 style={{ marginTop: 22 }}>EMI schedule</h3><div className="tablewrap"><table><thead><tr><th>#</th><th>Due date</th><th>Principal</th><th>Interest</th><th>EMI</th><th>Late fee</th><th>Status</th><th /></tr></thead><tbody>
-      {loan.installments.map(row => <tr key={row.id}><td>{row.installment_no}</td><td>{date(row.due_date)}</td><td>{inr(row.principal_due)}</td><td>{inr(row.interest_due)}</td><td>{inr(row.amount_due)}</td><td>{row.payment_id ? inr(row.late_fee) : row.status === 'overdue' ? inr(loan.late_fee_flat) : '—'}</td><td><Pill s={row.status} label={statusName(row.status)} /></td>
-        <td>{row.payment_id ? <button className="btn sm" onClick={() => setReceipt(row)}>Receipt</button> : admin ? <button className="btn sm sun" onClick={() => setPay(row)}>Mark paid</button> : null}</td></tr>)}
+    {loan.status === 'active' && admin && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
+      <button className="btn sun" onClick={() => setAdvance(true)}>Record payment or advance</button>
+      <button className="btn" onClick={() => setClosing(true)}>Close with settlement</button>
+    </div>}
+    {loan.closure && <p className="note" style={{ marginTop: 16 }}><b>Loan closed on {date(loan.closure.closed_on)}</b><br />
+      {loan.closure.reason} · Interest waived {inr(loan.closure.waived_interest)} · Late fee waived {inr(loan.closure.waived_late_fee)}
+    </p>}
+    <h3 style={{ marginTop: 22 }}>EMI schedule</h3><div className="tablewrap"><table><thead><tr><th>#</th><th>Due date</th><th>EMI</th><th>Paid</th><th>Remaining</th><th>Status</th><th /></tr></thead><tbody>
+      {loan.installments.map(row => <tr key={row.id}><td>{row.installment_no}</td><td>{date(row.due_date)}</td><td>{inr(row.amount_due)}</td><td>{inr(row.amount_paid)}</td><td>{inr(row.remaining_amount)}</td>
+        <td><Pill s={row.status} label={row.is_partial && row.status === 'overdue' ? 'Part paid · Overdue' : statusName(row.status)} /></td>
+        <td>{admin && loan.status === 'active' && Number(row.remaining_amount) > 0 ? <button className="btn sm sun" onClick={() => setPay(row)}>Record payment</button>
+          : row.payment_id ? <button className="btn sm" onClick={() => setReceipt(loan.ledger.find(item => item.id === row.payment_id))}>Receipt</button> : null}</td></tr>)}
     </tbody></table></div>
+    <h3 style={{ marginTop: 22 }}>Payment ledger</h3>
+    <p className="muted">Receipts and allocations are permanent records. Advance money is applied to the next scheduled EMIs.</p>
+    {loan.ledger.length ? <div className="tablewrap"><table><thead><tr><th>Date</th><th>Receipt</th><th>Amount</th><th>Late fee</th><th>Mode</th><th>Recorded by</th><th /></tr></thead><tbody>
+      {loan.ledger.map(item => <tr key={item.id}><td>{date(item.paid_on)}</td><td className="mono">{item.id.slice(0,8).toUpperCase()}</td><td>{inr(item.amount)}</td><td>{inr(item.late_fee_amount)}</td><td>{item.mode}</td><td>{item.recorded_by_name || 'System'}</td>
+        <td><button className="btn sm" onClick={() => setReceipt(item)}>View receipt</button></td></tr>)}
+    </tbody></table></div> : <p className="muted">No payments recorded yet.</p>}
     <h3 style={{ marginTop: 22 }}>Documents &amp; receipts</h3>
     {loan.documents.length ? <div className="list">{loan.documents.map(document => <a className="lrow" key={document.id} href={api.media(document.url)} target="_blank" rel="noreferrer"><Icon name="download" /><div><b>{document.title}</b><small className="muted">{document.category} · {date(document.created_at)}</small></div></a>)}</div> : <p className="muted">No documents uploaded yet.</p>}
     {admin && <div className="note" style={{ marginTop: 16 }}><b>Upload documents</b><div className="kgrid" style={{ marginTop: 8 }}><select className="select" aria-label="Document category" value={category} onChange={event => setCategory(event.target.value)}><option value="identity">ID proof</option><option value="agreement">Agreement</option><option value="cheque">Cheque</option><option value="bank">Bank document</option><option value="receipt">Receipt</option><option value="other">Other</option></select>
-      <select className="select" aria-label="Related payment" value={paymentId} onChange={event => setPaymentId(event.target.value)}><option value="">General loan document</option>{loan.installments.filter(row => row.payment_id).map(row => <option key={row.id} value={row.payment_id}>EMI #{row.installment_no} payment</option>)}</select></div>
+      <select className="select" aria-label="Related receipt" value={paymentId} onChange={event => setPaymentId(event.target.value)}><option value="">General loan document</option>{loan.ledger.map(item => <option key={item.id} value={item.id}>Receipt {item.id.slice(0,8).toUpperCase()} · {date(item.paid_on)}</option>)}</select></div>
       <input type="file" accept="image/*,.pdf" multiple disabled={uploading} onChange={upload} style={{ marginTop: 8, maxWidth: '100%' }} /></div>}
     {pay && <PaymentModal installment={pay} loan={loan} say={say} onClose={() => setPay(null)} onSaved={() => { setPay(null); reload(); }} />}
-    {receipt && <ReceiptModal loan={loan} installment={receipt} onClose={() => setReceipt(null)} />}
+    {advance && <PaymentModal loan={loan} say={say} onClose={() => setAdvance(false)} onSaved={() => { setAdvance(false); reload(); }} />}
+    {closing && <ClosureModal loan={loan} say={say} onClose={() => setClosing(false)} onSaved={() => { setClosing(false); reload(); }} />}
+    {receipt && <ReceiptModal loan={loan} receipt={receipt} onClose={() => setReceipt(null)} />}
   </Modal>;
 }
 
 function PaymentModal({ installment, loan, say, onClose, onSaved }) {
-  const [form, setForm] = useState({ paid_on: today(), mode: 'UPI', reference: '', late_fee: installment.due_date < today() ? Number(loan.late_fee_flat) : 0 });
+  const defaultLateFee = installment?.due_date < today() ? Number(loan.late_fee_flat) : 0;
+  const [form, setForm] = useState({ request_id: crypto.randomUUID(), amount: installment ? Number(installment.remaining_amount)+defaultLateFee : '',
+    paid_on: today(), mode: 'UPI', reference: '', note: '', late_fee: defaultLateFee });
   const [busy, setBusy] = useState(false);
   const set = key => event => setForm(current => ({ ...current, [key]: event.target.value }));
-  const save = async () => { setBusy(true); try { await api.post(`/api/finance/installments/${installment.id}/pay`,form); onSaved(); } catch (error) { say(error.message); setBusy(false); } };
-  return <Modal title={`Record EMI #${installment.installment_no}`} onClose={onClose} footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn sun" disabled={busy} onClick={save}>Record payment</button></>}>
-    <p>EMI: <b>{inr(installment.amount_due)}</b> · Due {date(installment.due_date)}</p>
+  const save = async () => { setBusy(true); try {
+    await api.post(installment ? `/api/finance/installments/${installment.id}/pay` : `/api/finance/loans/${loan.id}/payments`, form);
+    onSaved();
+  } catch (error) { say(error.message); setBusy(false); } };
+  return <Modal title={installment ? `Record EMI #${installment.installment_no}` : 'Record payment or advance'} onClose={onClose}
+    footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn sun" disabled={busy || Number(form.amount) <= 0} onClick={save}>Record payment</button></>}>
+    <p className="note">{installment ? `Remaining on this EMI: ${inr(installment.remaining_amount)}` : `Remaining on loan: ${inr(loan.outstanding)}. Money is applied to the oldest outstanding EMI first, then future EMIs. The flat-interest schedule stays unchanged.`}</p>
+    <Field label="Total amount received (₹)" id="fi-amount"><input id="fi-amount" className="input" type="number" min="0.01" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
+    <Field label="Late fee included in amount (₹)" id="fi-late"><input id="fi-late" className="input" type="number" min="0" step="0.01" value={form.late_fee} onChange={set('late_fee')} /></Field>
     <Field label="Payment date" id="fi-paid-on"><input id="fi-paid-on" className="input" type="date" max={today()} value={form.paid_on} onChange={set('paid_on')} /></Field>
     <Field label="Payment mode" id="fi-mode"><select id="fi-mode" className="select" value={form.mode} onChange={set('mode')}>{['UPI','NEFT','RTGS','Cheque','Cash','Other'].map(mode => <option key={mode}>{mode}</option>)}</select></Field>
     <Field label="Reference / transaction ID" id="fi-ref"><input id="fi-ref" className="input" value={form.reference} onChange={set('reference')} /></Field>
-    <Field label="Late fee collected (₹)" id="fi-late"><input id="fi-late" className="input" type="number" min="0" value={form.late_fee} onChange={set('late_fee')} /></Field>
-    <p className="note">Total receipt: {inr(Number(installment.amount_due)+Number(form.late_fee || 0))}</p>
+    <Field label="Note" id="fi-note"><textarea id="fi-note" className="input" rows="2" value={form.note} onChange={set('note')} /></Field>
+    <p className="muted">A permanent receipt records who entered the payment and how it was allocated.</p>
   </Modal>;
 }
 
-function ReceiptModal({ loan, installment, onClose }) {
-  return <Modal title={`EMI receipt #${installment.installment_no}`} onClose={onClose} footer={<button className="btn sun" onClick={onClose}>Done</button>}>
+function ClosureModal({ loan, say, onClose, onSaved }) {
+  const principal = loan.installments.reduce((sum,row) => sum + Number(row.principal_left),0);
+  const interest = loan.installments.reduce((sum,row) => sum + Number(row.interest_left),0);
+  const [form, setForm] = useState({ request_id: crypto.randomUUID(), paid_on: today(), mode: 'UPI', reference: '', note: '',
+    waive_interest: 0, late_fee_due: 0, waive_late_fee: 0, reason: '' });
+  const [busy, setBusy] = useState(false);
+  const set = key => event => setForm(current => ({ ...current, [key]: event.target.value }));
+  const finalAmount = Math.round((principal+interest-Number(form.waive_interest || 0)+Number(form.late_fee_due || 0)-Number(form.waive_late_fee || 0))*100)/100;
+  const valid = form.reason.trim() && finalAmount >= 0 && Number(form.waive_interest) <= interest && Number(form.waive_late_fee) <= Number(form.late_fee_due);
+  const save = async () => { setBusy(true); try {
+    await api.post(`/api/finance/loans/${loan.id}/close`, { ...form,final_amount:finalAmount }); onSaved();
+  } catch (error) { say(error.message); setBusy(false); } };
+  return <Modal title="Close loan with settlement" onClose={onClose} footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn sun" disabled={busy || !valid} onClick={save}>Close loan</button></>}>
+    <p className="note">This action is permanent. Principal still due: <b>{inr(principal)}</b>. Interest still due: <b>{inr(interest)}</b>. The original schedule and all receipts remain visible.</p>
+    <Field label="Interest waiver (₹)" id="fi-waive-interest"><input id="fi-waive-interest" className="input" type="number" min="0" max={interest} step="0.01" value={form.waive_interest} onChange={set('waive_interest')} /></Field>
+    <Field label="Remaining late fee due (₹)" id="fi-fee-due"><input id="fi-fee-due" className="input" type="number" min="0" step="0.01" value={form.late_fee_due} onChange={set('late_fee_due')} /></Field>
+    <Field label="Late fee waiver (₹)" id="fi-waive-fee"><input id="fi-waive-fee" className="input" type="number" min="0" max={form.late_fee_due} step="0.01" value={form.waive_late_fee} onChange={set('waive_late_fee')} /></Field>
+    <p className="note">Final amount to collect: <b>{inr(finalAmount)}</b></p>
+    <Field label="Settlement date" id="fi-close-date"><input id="fi-close-date" className="input" type="date" max={today()} value={form.paid_on} onChange={set('paid_on')} /></Field>
+    {finalAmount > 0 && <><Field label="Payment mode" id="fi-close-mode"><select id="fi-close-mode" className="select" value={form.mode} onChange={set('mode')}>{['UPI','NEFT','RTGS','Cheque','Cash','Other'].map(mode => <option key={mode}>{mode}</option>)}</select></Field>
+      <Field label="Reference / transaction ID" id="fi-close-ref"><input id="fi-close-ref" className="input" value={form.reference} onChange={set('reference')} /></Field></>}
+    <Field label="Reason for settlement and waivers" id="fi-close-reason"><textarea id="fi-close-reason" className="input" rows="3" value={form.reason} onChange={set('reason')} /></Field>
+  </Modal>;
+}
+
+function ReceiptModal({ loan, receipt, onClose }) {
+  if (!receipt) return null;
+  return <Modal title={`Finance receipt ${receipt.id.slice(0,8).toUpperCase()}`} onClose={onClose} footer={<button className="btn sun" onClick={onClose}>Done</button>}>
     <p><b>{loan.applicant_name}</b> · {loan.unit_no} · {loan.project_name}</p>
     <p>Lead Number: <b className="mono">{loan.lead_number}</b></p>
-    <div className="specs"><div><span>Paid on</span><b>{date(installment.paid_on)}</b></div><div><span>EMI</span><b>{inr(installment.amount_due)}</b></div><div><span>Late fee</span><b>{inr(installment.late_fee)}</b></div><div><span>Total received</span><b>{inr(installment.amount_paid)}</b></div><div><span>Mode</span><b>{installment.mode}</b></div><div><span>Reference</span><b>{installment.reference || '—'}</b></div></div>
+    <div className="specs"><div><span>Paid on</span><b>{date(receipt.paid_on)}</b></div><div><span>Total received</span><b>{inr(receipt.amount)}</b></div><div><span>Late fee</span><b>{inr(receipt.late_fee_amount)}</b></div><div><span>Mode</span><b>{receipt.mode}</b></div><div><span>Reference</span><b>{receipt.reference || '—'}</b></div><div><span>Recorded by</span><b>{receipt.recorded_by_name || 'System'}</b></div></div>
+    <div><b>Applied to EMIs</b>{receipt.allocations?.length ? receipt.allocations.map(part => <p key={part.installment_id}>EMI #{part.installment_no}: principal {inr(part.principal_amount)} · interest {inr(part.interest_amount)}</p>) : <p className="muted">Late fee only</p>}</div>
+    {receipt.note && <p className="note">{receipt.note}</p>}
   </Modal>;
 }
 
@@ -164,12 +219,13 @@ function CustomerFinance() {
   return <div className="page wide"><div className="pagehead"><div><h2>My EMIs</h2><p>Your builder-financed home, payment schedule and receipts.</p></div></div>
     {loans.length === 0 ? <Empty icon="receipt" title="No EMI plan linked to your login" /> : loans.map(loan => <div key={loan.id} className="card" style={{ marginBottom: 20 }}>
       <div className="card-h"><div><h3>{loan.unit_no} · {loan.project_name}</h3><span className="muted">Lead Number {loan.lead_number} · {loan.plan_name}</span></div><Pill s={loan.status} /></div>
-      <div className="card-b"><div className="specs three"><div><span>Financed principal</span><b>{inr(loan.principal)}</b></div><div><span>Total interest</span><b>{inr(loan.total_interest)}</b></div><div><span>EMIs total</span><b>{inr(loan.total_due)}</b></div></div></div>
-      <div className="tablewrap"><table><thead><tr><th>#</th><th>Due date</th><th>EMI</th><th>Late fee</th><th>Status</th><th>Paid on</th><th>Receipt</th></tr></thead><tbody>{loan.installments.map(row => <tr key={row.id}>
-        <td>{row.installment_no}</td><td>{date(row.due_date)}</td><td>{inr(row.amount_due)}</td><td>{row.payment_id ? inr(row.late_fee) : row.status === 'overdue' ? inr(loan.late_fee_flat) : '—'}</td><td><Pill s={row.status} label={statusName(row.status)} /></td><td>{row.paid_on ? date(row.paid_on) : '—'}</td>
-        <td>{row.payment_id ? <button className="btn sm" onClick={() => setReceipt({ loan, installment: row })}>View receipt</button> : '—'}</td></tr>)}</tbody></table></div>
-      <div className="card-b"><h3>Documents</h3>{loan.documents.length ? <div className="list">{loan.documents.map(document => <a className="lrow" key={document.id} href={api.media(document.url)} target="_blank" rel="noreferrer"><Icon name="download" /><div><b>{document.title}</b><small className="muted">{document.category}</small></div></a>)}</div> : <p className="muted">No documents uploaded yet.</p>}</div>
+      <div className="card-b"><div className="specs three"><div><span>Financed principal</span><b>{inr(loan.principal)}</b></div><div><span>Total interest</span><b>{inr(loan.total_interest)}</b></div><div><span>Remaining</span><b>{inr(loan.outstanding)}</b></div></div>
+        {loan.closure && <p className="note" style={{ marginTop: 12 }}>Closed on {date(loan.closure.closed_on)} · Interest waived {inr(loan.closure.waived_interest)} · Late fee waived {inr(loan.closure.waived_late_fee)}</p>}</div>
+      <div className="tablewrap"><table><thead><tr><th>#</th><th>Due date</th><th>EMI</th><th>Paid</th><th>Remaining</th><th>Status</th></tr></thead><tbody>{loan.installments.map(row => <tr key={row.id}>
+        <td>{row.installment_no}</td><td>{date(row.due_date)}</td><td>{inr(row.amount_due)}</td><td>{inr(row.amount_paid)}</td><td>{inr(row.remaining_amount)}</td><td><Pill s={row.status} label={row.is_partial && row.status === 'overdue' ? 'Part paid · Overdue' : statusName(row.status)} /></td></tr>)}</tbody></table></div>
+      <div className="card-b"><h3>Receipts</h3>{loan.ledger.length ? <div className="list">{loan.ledger.map(item => <button className="lrow btnrow" key={item.id} onClick={() => setReceipt({ loan, item })}><Icon name="receipt" /><div style={{ flex: 1 }}><b>{inr(item.amount)} · {date(item.paid_on)}</b><small className="muted">Receipt {item.id.slice(0,8).toUpperCase()} · {item.mode}</small></div></button>)}</div> : <p className="muted">No receipts yet.</p>}
+        <h3 style={{ marginTop: 18 }}>Documents</h3>{loan.documents.length ? <div className="list">{loan.documents.map(document => <a className="lrow" key={document.id} href={api.media(document.url)} target="_blank" rel="noreferrer"><Icon name="download" /><div><b>{document.title}</b><small className="muted">{document.category}</small></div></a>)}</div> : <p className="muted">No documents uploaded yet.</p>}</div>
     </div>)}
-    {receipt && <ReceiptModal loan={receipt.loan} installment={receipt.installment} onClose={() => setReceipt(null)} />}
+    {receipt && <ReceiptModal loan={receipt.loan} receipt={receipt.item} onClose={() => setReceipt(null)} />}
   </div>;
 }

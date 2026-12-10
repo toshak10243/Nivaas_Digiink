@@ -80,6 +80,24 @@ DROP TRIGGER IF EXISTS team_member_history_immutable ON team_member_history;
 CREATE TRIGGER team_member_history_immutable BEFORE UPDATE OR DELETE ON team_member_history
   FOR EACH ROW EXECUTE FUNCTION prevent_team_history_changes();
 
+CREATE TABLE IF NOT EXISTS hr_leave_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  start_day date NOT NULL,
+  end_day date NOT NULL,
+  leave_type text NOT NULL CHECK (leave_type IN ('annual','sick','casual','unpaid','other')),
+  reason text NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),
+  decided_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  decided_at timestamptz,
+  decision_note text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (end_day >= start_day)
+);
+CREATE INDEX IF NOT EXISTS hr_leave_org_status ON hr_leave_requests(org_id,status,created_at DESC);
+CREATE INDEX IF NOT EXISTS hr_leave_user_dates ON hr_leave_requests(user_id,start_day,end_day);
+
 CREATE TABLE IF NOT EXISTS hr_attendance (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -87,6 +105,7 @@ CREATE TABLE IF NOT EXISTS hr_attendance (
   day date NOT NULL,
   status text NOT NULL CHECK (status IN ('present','absent','half_day','leave')),
   marked_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  leave_request_id uuid REFERENCES hr_leave_requests(id) ON DELETE SET NULL,
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, user_id, day)
 );
@@ -335,8 +354,18 @@ CREATE TABLE IF NOT EXISTS share_links (
   lead_id     uuid REFERENCES leads(id) ON DELETE SET NULL,
   views       int NOT NULL DEFAULT 0,
   last_viewed timestamptz,
+  expires_at  timestamptz DEFAULT (now() + interval '30 days'),
+  disabled_at timestamptz,
+  disabled_by uuid REFERENCES users(id) ON DELETE SET NULL,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS share_links_org_lead ON share_links(org_id,lead_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS share_link_opens (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  share_link_id uuid NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+  opened_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS share_link_opens_link_time ON share_link_opens(share_link_id,opened_at DESC);
 
 -- ---------- Sales → money ----------
 CREATE TABLE IF NOT EXISTS bookings (
@@ -363,6 +392,15 @@ CREATE TABLE IF NOT EXISTS bookings (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_unit_live ON bookings(unit_id) WHERE status <> 'cancelled';
+CREATE TABLE IF NOT EXISTS booking_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  actor_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  kind text NOT NULL CHECK (kind IN ('status','handover','registry')),
+  detail text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS booking_events_booking ON booking_events(booking_id,created_at DESC);
 CREATE OR REPLACE FUNCTION preserve_booking_lead() RETURNS trigger AS $$
 BEGIN
   IF NEW.lead_id IS DISTINCT FROM OLD.lead_id THEN
@@ -426,6 +464,30 @@ CREATE TABLE IF NOT EXISTS booking_documents (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS booking_documents_booking ON booking_documents(booking_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS possession_requirements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  category text NOT NULL CHECK (category IN ('allotment','agreement','payment','noc','identity','registry','other')),
+  label text NOT NULL,
+  waived_at timestamptz,
+  waived_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  waiver_reason text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (booking_id,category)
+);
+CREATE TABLE IF NOT EXISTS possession_work_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  title text NOT NULL,
+  detail text,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')),
+  resolution_note text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  resolved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  resolved_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS possession_work_booking ON possession_work_items(booking_id,status,created_at);
 
 CREATE TABLE IF NOT EXISTS payments (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -498,11 +560,71 @@ CREATE TABLE IF NOT EXISTS finance_payments (
   recorded_by uuid REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS finance_receipts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE RESTRICT,
+  request_id uuid,
+  kind text NOT NULL DEFAULT 'payment' CHECK (kind IN ('payment','settlement')),
+  amount numeric(14,2) NOT NULL CHECK (amount > 0),
+  late_fee_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_amount >= 0 AND late_fee_amount <= amount),
+  paid_on date NOT NULL,
+  mode text NOT NULL,
+  reference text,
+  note text,
+  recorded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS finance_receipts_loan ON finance_receipts(loan_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS finance_allocations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  receipt_id uuid NOT NULL REFERENCES finance_receipts(id) ON DELETE RESTRICT,
+  installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE RESTRICT,
+  principal_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (principal_amount >= 0),
+  interest_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (interest_amount >= 0),
+  CHECK (principal_amount + interest_amount > 0),
+  UNIQUE (receipt_id,installment_id)
+);
+CREATE INDEX IF NOT EXISTS finance_allocations_installment ON finance_allocations(installment_id);
+CREATE TABLE IF NOT EXISTS finance_loan_closures (
+  loan_id uuid PRIMARY KEY REFERENCES finance_loans(id) ON DELETE RESTRICT,
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  final_receipt_id uuid REFERENCES finance_receipts(id) ON DELETE RESTRICT,
+  waived_interest numeric(14,2) NOT NULL DEFAULT 0 CHECK (waived_interest >= 0),
+  late_fee_due numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_due >= 0),
+  waived_late_fee numeric(14,2) NOT NULL DEFAULT 0 CHECK (waived_late_fee >= 0),
+  reason text NOT NULL,
+  closed_on date NOT NULL,
+  closed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS finance_waiver_allocations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  loan_id uuid NOT NULL REFERENCES finance_loan_closures(loan_id) ON DELETE RESTRICT,
+  installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE RESTRICT,
+  interest_amount numeric(14,2) NOT NULL CHECK (interest_amount > 0),
+  UNIQUE (loan_id,installment_id)
+);
+CREATE OR REPLACE FUNCTION reject_finance_ledger_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'Finance ledger entries cannot be changed or deleted';
+END $$;
+DO $$
+DECLARE table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY['finance_payments','finance_receipts','finance_allocations','finance_loan_closures','finance_waiver_allocations'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='finance_ledger_immutable' AND tgrelid=to_regclass(table_name)) THEN
+      EXECUTE format('CREATE TRIGGER finance_ledger_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION reject_finance_ledger_change()', table_name);
+    END IF;
+  END LOOP;
+END $$;
 CREATE TABLE IF NOT EXISTS finance_documents (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE CASCADE,
   payment_id uuid REFERENCES finance_payments(id) ON DELETE SET NULL,
+  receipt_id uuid REFERENCES finance_receipts(id) ON DELETE RESTRICT,
   category text NOT NULL CHECK (category IN ('identity','agreement','cheque','bank','receipt','other')),
   title text NOT NULL,
   file_name text NOT NULL,

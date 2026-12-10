@@ -486,6 +486,11 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   assert.equal(leadDetails.data.recommended_action, prioritizedLead.recommended_action);
   assert.match(smartLead.data.lead_number, /^NIV-L-\d{6,}$/);
   assert.equal(leadDetails.data.lead_number, smartLead.data.lead_number);
+  const duplicateSuggestion = await api('/api/leads/duplicates?phone=9910000095', { token:tokens.admin });
+  assert.equal(duplicateSuggestion.response.status,200);
+  assert.equal(duplicateSuggestion.data.matches[0].lead_number,smartLead.data.lead_number);
+  assert.equal((await api('/api/leads/duplicates?phone=9910000095', { token:tokens.brokerOne })).data.other_match_exists,true);
+  assert.equal((await api('/api/leads/duplicates?phone=9910000095', { token:tokens.customerOne })).response.status,403);
   assert.equal((await api(`/api/leads/${smartLead.data.lead_number}`, { token: tokens.admin })).data.id, smartLead.data.id);
   assert.equal((await api(`/api/leads/${smartLead.data.lead_number}`, { token: tokens.brokerOne })).response.status, 404);
   assert.deepEqual((await api(`/api/leads?q=${smartLead.data.lead_number}`, { token: tokens.admin })).data.map(row => row.id), [smartLead.data.id]);
@@ -611,6 +616,8 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   assert.equal(brokerBookingDetail.data.customer_phone, '••••••0009');
   assert.equal(brokerBookingDetail.data.customer_email, null, 'broker booking details must not return buyer email');
   assert.equal(brokerBookingDetail.data.lead_history, undefined, 'broker bookings must not reveal internal lead history');
+  assert.equal(brokerBookingDetail.data.timeline.some(row => ['call','note','message'].includes(row.kind)),false,
+    'broker booking timeline must not reveal internal lead activity');
 
   await fixturePool.query(
     `INSERT INTO commissions (org_id, booking_id, user_id, kind, basis, amount, status, paid_on) VALUES
@@ -740,6 +747,10 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   assert.ok(bookingWithHistory.data.lead_history.messages.some(message => message.body === 'Please send the floor plan'));
   assert.ok(bookingWithHistory.data.lead_history.visits.some(visit => visit.id === portalVisit.id));
   assert.ok(bookingWithHistory.data.lead_history.documents.some(document => document.title === 'floor-plan.pdf'));
+  assert.ok(bookingWithHistory.data.timeline.some(row => row.kind === 'lead' && row.detail === booking.lead_number));
+  assert.ok(bookingWithHistory.data.timeline.some(row => row.kind === 'booking' && row.booking_id === booking.id));
+  assert.ok(bookingWithHistory.data.timeline.some(row => row.kind === 'call' && row.detail === 'Discussed floor plan'));
+  assert.ok(bookingWithHistory.data.timeline.some(row => row.kind === 'message' && row.detail === 'Please send the floor plan'));
   assert.equal((await fetch(`${baseUrl}${bookingWithHistory.data.lead_history.documents[0].url}`)).status, 200);
   const staffPortalWithHistory = await api('/api/portal', { token: tokens.admin });
   assert.ok(staffPortalWithHistory.data.bookings.find(row => row.id === booking.id).lead_history.messages.some(message => message.body === 'Please send the floor plan'));
@@ -761,6 +772,9 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   assert.ok(portalBooking, 'buyer should see their booking');
   assert.equal(portalBooking.lead_number, booking.lead_number);
   assert.equal(portalBooking.lead_history, undefined, 'internal lead activity must stay private from buyer');
+  assert.ok(portalBooking.timeline.some(row => row.kind === 'booking'));
+  assert.ok(portalBooking.timeline.some(row => row.kind === 'payment'));
+  assert.equal(portalBooking.timeline.some(row => row.kind === 'call' || row.kind === 'message'),false);
   assert.equal(portalBooking.payments.length, 1);
   assert.equal(portalBooking.payments[0].lead_number, booking.lead_number);
   assert.equal(portalBooking.updates.some(update => update.title === 'Buyer portal update'), true);
@@ -825,10 +839,45 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   const unchangedBooking = await fixturePool.query('SELECT status, registry_checklist FROM bookings WHERE id = $1', [booking.id]);
   assert.deepEqual(unchangedBooking.rows[0], bookingBeforeInvalidChecklist.rows[0]);
 
-  for (const status of ['agreement', 'registered', 'possession']) {
+  for (const status of ['agreement', 'registered']) {
     const transition = await api(`/api/bookings/${booking.id}`, { token: tokens.admin, method: 'PATCH', body: { status } });
     assert.equal(transition.response.status, 200, `Expected booking transition to ${status}: ${JSON.stringify(transition.data)}`);
   }
+  const pendingChecklist = (await api(`/api/bookings/${booking.id}`, { token:tokens.admin })).data.possession_checklist;
+  assert.deepEqual(new Set(pendingChecklist.missing_documents),new Set(['Registered deed','No objection certificate']));
+  assert.equal((await api(`/api/bookings/${booking.id}`, { token:tokens.admin,method:'PATCH',body:{ status:'possession' } })).response.status,409);
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/work`, { token:tokens.salesOne,method:'POST',body:{ title:'Fix tap' } })).response.status,403);
+  const work = await api(`/api/bookings/${booking.id}/possession/work`, { token:tokens.admin,method:'POST',body:{ title:'Fix tap',detail:'Kitchen sink' } });
+  assert.equal(work.response.status,201,JSON.stringify(work.data));
+  const extraRequirement = await api(`/api/bookings/${booking.id}/possession/requirements`, { token:tokens.admin,method:'POST',body:{ category:'identity',label:'Buyer ID proof' } });
+  assert.equal(extraRequirement.response.status,201);
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/requirements`, { token:tokens.admin,method:'POST',body:{ category:'identity',label:'Again' } })).response.status,409);
+  const registryDoc = new FormData();registryDoc.append('category','registry');
+  registryDoc.append('files',new Blob(['%PDF-1.4\nRegistered deed'],{ type:'application/pdf' }),'deed.pdf');
+  assert.equal((await api(`/api/bookings/${booking.id}/documents`, { token:tokens.admin,method:'POST',body:registryDoc })).response.status,201);
+  const identityDoc = new FormData();identityDoc.append('category','identity');
+  identityDoc.append('files',new Blob(['%PDF-1.4\nBuyer ID'],{ type:'application/pdf' }),'id.pdf');
+  assert.equal((await api(`/api/bookings/${booking.id}/documents`, { token:tokens.admin,method:'POST',body:identityDoc })).response.status,201);
+  const requirement = pendingChecklist.documents.find(row => row.category === 'noc');
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/requirements/${requirement.id}`, { token:tokens.admin,method:'PATCH',body:{ waived:true } })).response.status,400);
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/requirements/${requirement.id}`, { token:tokens.admin,method:'PATCH',body:{ waived:true,reason:'Builder confirms no NOC applies' } })).response.status,200);
+  assert.equal((await api(`/api/bookings/${booking.id}`, { token:tokens.admin,method:'PATCH',body:{ status:'possession' } })).response.status,409,'open work must block handover');
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/work/${work.data.id}`, { token:tokens.admin,method:'PATCH',body:{ status:'resolved' } })).response.status,400);
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/work/${work.data.id}`, { token:tokens.admin,method:'PATCH',body:{ status:'resolved',resolution_note:'Tap replaced and checked' } })).response.status,200);
+  const buyerChecklist = (await api('/api/portal', { token:tokens.customerOne })).data.bookings.find(row => row.id === booking.id).possession_checklist;
+  assert.equal(buyerChecklist.ready,true);
+  assert.ok(buyerChecklist.work.some(row => row.title === 'Fix tap' && row.status === 'resolved'));
+  const possession = await api(`/api/bookings/${booking.id}`, { token:tokens.admin,method:'PATCH',body:{ status:'possession' } });
+  assert.equal(possession.response.status,200,JSON.stringify(possession.data));
+  assert.equal(possession.data.handover_status,'completed');
+  assert.equal((await api(`/api/bookings/${booking.id}/possession/work`, { token:tokens.admin,method:'POST',body:{ title:'Late work' } })).response.status,409);
+  const handoverTransition = await api(`/api/bookings/${booking.id}`, { token:tokens.admin,method:'PATCH',body:{ handover_status:'completed' } });
+  assert.equal(handoverTransition.response.status,200);
+  const continuous = (await api(`/api/bookings/${booking.id}`, { token:tokens.admin })).data.timeline;
+  assert.ok(continuous.some(row => row.kind === 'status' && row.detail.includes('possession')));
+  assert.ok(continuous.some(row => row.kind === 'handover' && row.detail.includes('completed')));
+  assert.ok((await api('/api/portal', { token:tokens.customerOne })).data.bookings.find(row => row.id === booking.id).timeline
+    .some(row => row.kind === 'handover' && row.detail.includes('completed')));
   const backwardsBookingStatus = await api(`/api/bookings/${booking.id}`, {
     token: tokens.admin, method: 'PATCH', body: { status: 'agreement' },
   });
@@ -844,6 +893,8 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   });
   assert.equal(recordedPayment.response.status, 200);
   assert.equal(recordedPayment.data.lead_number, booking.lead_number);
+  assert.ok((await api(`/api/leads/${booking.lead_id}`, { token:tokens.admin })).data.timeline
+    .some(row => row.kind === 'payment' && row.detail.includes('Final check')));
   assert.equal((await api(`/api/bookings/${booking.id}`, { token: tokens.admin })).data.payments
     .find(payment => payment.id === recordedPayment.data.id).lead_number, booking.lead_number);
 
@@ -986,6 +1037,26 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
   assert.ok(sentBodies.some(body => body.includes(`/s/${trackedUnitLink.data.token}`)), 'tracked link is included in the sent chat message');
   await fixturePool.query('DELETE FROM chats WHERE id=$1', [shareChat.id]);
   await fixturePool.query('DELETE FROM wa_numbers WHERE id=$1', [number.id]);
+  const adminLinks = await api('/api/share', { token:tokens.admin });
+  const trackedActivity = adminLinks.data.find(row => row.id === trackedUnitLink.data.id);
+  assert.equal(trackedActivity.lead_number,(await api(`/api/leads/${fixtures.leads.salesOne}`, { token:tokens.admin })).data.lead_number);
+  assert.equal(trackedActivity.views,2);
+  assert.equal(trackedActivity.recent_opens.length,2,'preview opens must be excluded from the activity list');
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}`, { token:tokens.salesOne,method:'PATCH',body:{ disabled:true } })).response.status,403);
+  const tomorrowShare = new Date(Date.now()+330*60_000+86400000).toISOString().slice(0,10);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}`, { token:tokens.admin,method:'PATCH',body:{ expires_at:tomorrowShare } })).response.status,200);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}`, { token:tokens.admin,method:'PATCH',body:{ expires_at:'2020-01-01' } })).response.status,400);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}`, { token:tokens.admin,method:'PATCH',body:{ disabled:true } })).response.status,200);
+  assert.equal((await api(`/p/${trackedUnitLink.data.token}`)).response.status,404);
+  assert.equal((await api(`/p/${trackedUnitLink.data.token}?preview=1`)).response.status,404);
+  assert.equal((await api(`/p/${trackedUnitLink.data.token}/enquire`, { method:'POST',body:{ name:'Blocked',phone:'919900000001' } })).response.status,404);
+  assert.equal((await api(`/api/share/${trackedUnitLink.data.id}/send-whatsapp`, { token:tokens.salesOne,method:'POST',body:{} })).response.status,409);
+  const freshUnitLink = await api('/api/share', { token:tokens.salesOne,method:'POST',body:{ project_id:fixtures.project.id,unit_id:fixtures.units['T-102'],lead_id:fixtures.leads.salesOne } });
+  assert.notEqual(freshUnitLink.data.token,trackedUnitLink.data.token,'sharing after disable must issue a fresh link');
+  await fixturePool.query(`UPDATE share_links SET expires_at=now()-interval '1 second' WHERE id=$1`,[trackedProjectLink.data.id]);
+  assert.equal((await api(`/p/${trackedProjectLink.data.token}`)).response.status,404);
+  const freshProjectLink = await api('/api/share', { token:tokens.salesOne,method:'POST',body:{ project_id:fixtures.project.id,lead_id:fixtures.leads.salesOne } });
+  assert.notEqual(freshProjectLink.data.token,trackedProjectLink.data.token,'expired links must not be reused');
 
   const brokerProjectKit = await api('/api/share', {
     token: tokens.brokerOne, method: 'POST', body: { project_id: fixtures.project.id },
@@ -1409,6 +1480,50 @@ test('HR reuses Team staff and records attendance, salary cost and immutable app
   assert.equal((await api(`/api/hr/attendance/${id}/${before.data.today}`, { token: tokens.admin, method: 'PUT', body: { status: 'present' } })).response.status, 409);
 });
 
+test('staff leave requests need admin approval and payroll uses attendance without deductions', async () => {
+  const day = new Date(Date.now()+330*60_000).toISOString().slice(0,10);
+  const tomorrow = new Date(Date.now()+330*60_000+86400000).toISOString().slice(0,10);
+  const later = new Date(Date.now()+330*60_000+2*86400000).toISOString().slice(0,10);
+  const request = await api('/api/hr/leave-requests', { token:tokens.salesOne,method:'POST',body:{
+    start_day:day,end_day:tomorrow,leave_type:'annual',reason:'Family event',
+  } });
+  assert.equal(request.response.status,201,JSON.stringify(request.data));
+  assert.equal((await api('/api/hr/leave-requests/mine', { token:tokens.salesOne })).data[0].id,request.data.id);
+  assert.equal((await api('/api/hr/leave-requests/mine', { token:tokens.customerOne })).response.status,403);
+  assert.equal((await api('/api/hr/leave-requests', { token:tokens.salesOne })).response.status,403);
+  assert.ok((await api('/api/hr/leave-requests', { token:tokens.admin })).data.some(row => row.id === request.data.id));
+  const adminRequest = await api('/api/hr/leave-requests', { token:tokens.admin,method:'POST',body:{
+    start_day:day,end_day:tomorrow,leave_type:'annual',reason:'Admin own leave',
+  } });
+  assert.equal(adminRequest.response.status,201);
+  assert.equal((await api(`/api/hr/leave-requests/${adminRequest.data.id}/cancel`, { token:tokens.admin,method:'POST',body:{} })).response.status,200);
+  assert.equal((await api('/api/hr/leave-requests', { token:tokens.salesOne,method:'POST',body:{
+    start_day:tomorrow,end_day:later,leave_type:'annual',reason:'Overlap',
+  } })).response.status,409);
+  assert.equal((await api(`/api/hr/leave-requests/${request.data.id}/decision`, { token:tokens.salesOne,method:'POST',body:{ decision:'approved' } })).response.status,403);
+  const approved = await api(`/api/hr/leave-requests/${request.data.id}/decision`, { token:tokens.admin,method:'POST',body:{ decision:'approved' } });
+  assert.equal(approved.response.status,200,JSON.stringify(approved.data));
+  assert.equal(approved.data.status,'approved');
+  assert.equal((await api(`/api/hr/leave-requests/${request.data.id}/decision`, { token:tokens.admin,method:'POST',body:{ decision:'approved' } })).response.status,409);
+  const marked = await api(`/api/hr/attendance?month=${day.slice(0,7)}&user_id=${fixtures.users.salesOne.id}`, { token:tokens.admin });
+  assert.ok(marked.data.some(row => row.day === day && row.status === 'leave'));
+  assert.equal((await api(`/api/hr/attendance/${fixtures.users.salesOne.id}/${day}`, { token:tokens.admin,method:'PUT',body:{ status:'present' } })).response.status,409);
+  const rejectedRequest = await api('/api/hr/leave-requests', { token:tokens.salesOne,method:'POST',body:{
+    start_day:later,end_day:later,leave_type:'sick',reason:'Checkup',
+  } });
+  assert.equal(rejectedRequest.response.status,201);
+  assert.equal((await api(`/api/hr/leave-requests/${rejectedRequest.data.id}/decision`, { token:tokens.admin,method:'POST',body:{ decision:'rejected' } })).response.status,400);
+  assert.equal((await api(`/api/hr/leave-requests/${rejectedRequest.data.id}/decision`, { token:tokens.admin,method:'POST',body:{ decision:'rejected',note:'Insufficient cover' } })).response.status,200);
+  const payroll = await api(`/api/hr/payroll?month=${day.slice(0,7)}`, { token:tokens.admin });
+  assert.equal(payroll.response.status,200,JSON.stringify(payroll.data));
+  assert.equal(payroll.data.salary_basis,'current_at_export');
+  const employee = payroll.data.rows.find(row => row.id === fixtures.users.salesOne.id);
+  assert.ok(employee);
+  assert.ok(employee.leave_days >= 1);
+  assert.equal(Number(employee.current_monthly_salary),Number((await fixturePool.query('SELECT profile->>\'salary\' AS salary FROM users WHERE id=$1',[employee.id])).rows[0].salary || 0));
+  assert.equal((await api(`/api/hr/payroll?month=${day.slice(0,7)}`, { token:tokens.salesOne })).response.status,403);
+});
+
 test('HR migration backfills older salary history and is safe to rerun', async () => {
   const user = (await fixturePool.query(`SELECT id,org_id FROM users WHERE email='accounts-hr@example.test'`)).rows[0];
   assert.ok(user);
@@ -1556,6 +1671,19 @@ test('finance registration creates a customer EMI login when the booking has non
   assert.equal(mine.data[0].lead_number, lead.lead_number);
   assert.equal(mine.data[0].installments.length, 24);
   assert.equal(mine.data[0].applicant, undefined);
+  const legacyPayment = (await fixturePool.query(`INSERT INTO finance_payments
+    (org_id,installment_id,amount,late_fee,paid_on,mode,reference,recorded_by)
+    VALUES ($1,$2,$3,0,'2027-01-15','UPI','LEGACY-FIN-102',$4) RETURNING id`,
+  [fixtures.org.id,mine.data[0].installments[0].id,mine.data[0].installments[0].amount_due,fixtures.users.admin.id])).rows[0];
+  const { runMigrations } = await import('../db/migrations.js');
+  await runMigrations(fixturePool);
+  await runMigrations(fixturePool);
+  const migrated = (await fixturePool.query(`SELECT r.id,a.principal_amount,a.interest_amount FROM finance_receipts r
+    JOIN finance_allocations a ON a.receipt_id=r.id WHERE r.id=$1`, [legacyPayment.id])).rows;
+  assert.equal(migrated.length,1,'legacy receipt backfill must be idempotent');
+  assert.equal(Number(migrated[0].principal_amount)+Number(migrated[0].interest_amount),Number(mine.data[0].installments[0].amount_due));
+  const afterMigration = await api(`/api/finance/loans/${created.data.id}`, { token:tokens.admin });
+  assert.equal(afterMigration.data.installments[0].status,'paid');
 });
 
 test('upcoming EMI sends one email and one approved WhatsApp template', async () => {
@@ -1624,4 +1752,87 @@ test('upcoming EMI sends one email and one approved WhatsApp template', async ()
   const retriedEmail = (await fixturePool.query(`SELECT status FROM finance_reminder_deliveries
     WHERE installment_id=(SELECT id FROM finance_installments WHERE loan_id=$1) AND channel='email'`, [created.data.id])).rows[0];
   assert.equal(retriedEmail.status, 'sent');
+});
+
+test('finance partial and advance payments preserve the schedule and early settlement is auditable', async () => {
+  const day = new Date(Date.now()+330*60_000).toISOString().slice(0,10);
+  const tomorrow = new Date(Date.now()+330*60_000+86_400_000).toISOString().slice(0,10);
+  const typeId = (await fixturePool.query('SELECT id FROM unit_types WHERE project_id=$1 LIMIT 1', [fixtures.project.id])).rows[0].id;
+  const unitId = (await fixturePool.query(`INSERT INTO units (project_id,unit_type_id,unit_no,floor,status)
+    VALUES ($1,$2,'FIN-104',1,'booked') RETURNING id`, [fixtures.project.id,typeId])).rows[0].id;
+  const lead = (await fixturePool.query(`INSERT INTO leads (org_id,project_id,unit_id,name,phone,stage)
+    VALUES ($1,$2,$3,'Ledger Buyer','919977770004','booked') RETURNING id,lead_number`,
+  [fixtures.org.id,fixtures.project.id,unitId])).rows[0];
+  const bookingId = (await fixturePool.query(`INSERT INTO bookings (org_id,unit_id,lead_id,customer_id,deal_value,booking_date,status)
+    VALUES ($1,$2,$3,$4,300000,$5,'booked') RETURNING id`,
+  [fixtures.org.id,unitId,lead.id,fixtures.users.customerTwo.id,day])).rows[0].id;
+  const plan = await api('/api/finance/plans', { token:tokens.admin,method:'POST',body:{
+    name:'Three month ledger test',months:3,annual_rate:12,down_payment_pct:0,late_fee_flat:500,
+  } });
+  assert.equal(plan.response.status,201,JSON.stringify(plan.data));
+  const created = await api('/api/finance/loans', { token:tokens.admin,method:'POST',body:{
+    booking_id:bookingId,plan_id:plan.data.id,first_due_date:tomorrow,
+    name:'Ledger Buyer',phone:'919977770004',email:fixtures.users.customerTwo.email,
+    pan:'ABCDE1234F',aadhaar:'123456789012',address:'104 Finance Road, Jaipur',monthly_income:75000,
+    bank_name:'Test Bank',bank_account:'123456789012',bank_ifsc:'TEST0123456',
+  } });
+  assert.equal(created.response.status,201,JSON.stringify(created.data));
+  const id = created.data.id;
+  assert.equal((await api(`/api/finance/loans/${id}`, { token:tokens.customerOne })).response.status,403);
+  const requestId = randomUUID();
+  const firstBody = { request_id:requestId,amount:50000,late_fee:0,paid_on:day,mode:'UPI',reference:'PART-104' };
+  const partial = await api(`/api/finance/loans/${id}/payments`, { token:tokens.admin,method:'POST',body:firstBody });
+  assert.equal(partial.response.status,201,JSON.stringify(partial.data));
+  const replay = await api(`/api/finance/loans/${id}/payments`, { token:tokens.admin,method:'POST',body:firstBody });
+  assert.equal(replay.response.status,200);
+  assert.equal(replay.data.id,partial.data.id);
+  let detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.installments[0].status,'partial');
+  assert.equal(Number(detail.data.installments[0].remaining_amount),53000);
+  assert.equal(detail.data.ledger.length,1);
+  assert.equal(Number(detail.data.ledger[0].allocations[0].interest_amount),3000);
+  const advance = await api(`/api/finance/loans/${id}/payments`, { token:tokens.admin,method:'POST',body:{
+    request_id:randomUUID(),amount:156000,late_fee:0,paid_on:day,mode:'NEFT',reference:'ADV-104',
+  } });
+  assert.equal(advance.response.status,201,JSON.stringify(advance.data));
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.deepEqual(detail.data.installments.map(row => row.status),['paid','paid','pending']);
+  assert.deepEqual(detail.data.installments.map(row => Number(row.amount_due)),[103000,103000,103000]);
+  assert.equal(Number(detail.data.outstanding),103000);
+  assert.equal(detail.data.ledger.length,2);
+  assert.equal((await api(`/api/finance/loans/${id}/payments`, { token:tokens.admin,method:'POST',body:{
+    request_id:randomUUID(),amount:103000.01,paid_on:day,mode:'UPI',
+  } })).response.status,409);
+  assert.equal((await api(`/api/finance/loans/${id}/payments`, { token:tokens.salesOne,method:'POST',body:{
+    request_id:randomUUID(),amount:100,paid_on:day,mode:'UPI',
+  } })).response.status,403);
+  const closure = await api(`/api/finance/loans/${id}/close`, { token:tokens.admin,method:'POST',body:{
+    request_id:randomUUID(),final_amount:100000,paid_on:day,mode:'RTGS',reference:'CLOSE-104',
+    waive_interest:3000,late_fee_due:500,waive_late_fee:500,reason:'Early settlement approved by builder',
+  } });
+  assert.equal(closure.response.status,201,JSON.stringify(closure.data));
+  assert.equal(Number(closure.data.waived_interest),3000);
+  assert.equal(Number(closure.data.waived_late_fee),500);
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.status,'closed');
+  assert.equal(Number(detail.data.outstanding),0);
+  assert.equal(detail.data.installments[2].status,'settled');
+  assert.equal(detail.data.ledger.length,3);
+  assert.equal(detail.data.closure.reason,'Early settlement approved by builder');
+  assert.equal((await api(`/api/finance/loans/${id}/close`, { token:tokens.admin,method:'POST',body:{
+    request_id:randomUUID(),final_amount:0,reason:'Again',
+  } })).response.status,409);
+  const customer = await api('/api/finance/mine', { token:tokens.customerTwo });
+  const customerLoan = customer.data.find(row => row.id === id);
+  assert.equal(customerLoan.ledger.length,3);
+  assert.equal(Number(customerLoan.closure.waived_interest),3000);
+  assert.equal(customerLoan.applicant,undefined);
+  const buyerJourney = (await api('/api/portal', { token:tokens.customerTwo })).data.bookings.find(row => row.id === bookingId).timeline;
+  assert.ok(buyerJourney.some(row => row.kind === 'lead' && row.detail === lead.lead_number));
+  assert.ok(buyerJourney.some(row => row.kind === 'emi' && row.detail.includes('FIN-104')));
+  assert.ok(buyerJourney.some(row => row.label === 'Finance closed'));
+  await assert.rejects(fixturePool.query('UPDATE finance_receipts SET amount=1 WHERE id=$1', [partial.data.id]),
+    /Finance ledger entries cannot be changed or deleted/);
+  await assert.rejects(fixturePool.query('DELETE FROM finance_allocations WHERE receipt_id=$1', [partial.data.id]),
+    /Finance ledger entries cannot be changed or deleted/);
 });

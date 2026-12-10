@@ -11,10 +11,76 @@ import { notify } from '../services/notify.js';
 import { privateUpload, privateFileKey, verifyUploadedFiles } from './projects.js';
 import { signPrivateUrl } from './private-files.js';
 import { buildFlatInterestSchedule, encryptFinanceData, decryptFinanceData } from '../services/finance.js';
+import { allocatePayment, fromCents, installmentBalances, moneyCents, settlementTotals } from '../services/finance-ledger.js';
 
 const r = Router();
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const signedDocument = (row, org) => ({ ...row, url: signPrivateUrl('finance-documents', row.id, org, 3600) });
+const inputCents = (value, label) => { try { return moneyCents(value); } catch { throw fail(400, `${label} must have at most two decimal places`); } };
+
+async function loadBalances(db, loanId) {
+  return db.many(`SELECT fi.id,fi.installment_no,fi.due_date::text AS due_date,fi.principal_due,fi.interest_due,fi.amount_due,
+      COALESCE(p.principal_paid,0) AS principal_paid,COALESCE(p.interest_paid,0) AS interest_paid,
+      COALESCE(w.interest_waived,0) AS interest_waived
+    FROM finance_installments fi
+    LEFT JOIN LATERAL (SELECT sum(a.principal_amount) AS principal_paid,sum(a.interest_amount) AS interest_paid
+      FROM finance_allocations a WHERE a.installment_id=fi.id) p ON true
+    LEFT JOIN LATERAL (SELECT sum(w.interest_amount) AS interest_waived
+      FROM finance_waiver_allocations w WHERE w.installment_id=fi.id) w ON true
+    WHERE fi.loan_id=$1 ORDER BY fi.due_date,fi.installment_no`, [loanId]);
+}
+
+const paymentInput = body => {
+  if (Object.keys(body).some(key => !['request_id','amount','paid_on','mode','reference','note','late_fee'].includes(key))) throw fail(400, 'Unsupported payment field');
+  if (body.request_id) uuid(body.request_id, 'Payment request ID');
+  const amount = inputCents(body.amount, 'Payment amount');
+  if (amount <= 0) throw fail(400, 'Payment amount must be positive');
+  const lateFee = inputCents(body.late_fee ?? 0, 'Late fee');
+  if (lateFee < 0 || lateFee > amount) throw fail(400, 'Late fee cannot exceed the payment');
+  const paidOn = date(body.paid_on || today(), 'Payment date', { optional: false }).slice(0,10);
+  if (paidOn > today()) throw fail(400, 'Payment date cannot be in the future');
+  const mode = text(body.mode, 'Payment mode', { optional: false, max: 40 });
+  if (!['UPI','NEFT','RTGS','Cheque','Cash','Other'].includes(mode)) throw fail(400, 'Choose a payment mode');
+  return { requestId: body.request_id || null, amount, lateFee, paidOn, mode,
+    reference: body.reference === undefined ? null : text(body.reference, 'Payment reference', { max: 120 }),
+    note: body.note === undefined ? null : text(body.note, 'Payment note', { max: 500 }) };
+};
+
+async function recordReceipt(t, loan, input, targetInstallmentId = null, kind = 'payment') {
+  if (input.requestId) {
+    const existing = await t.one(`SELECT id,loan_id,amount,late_fee_amount,paid_on::text AS paid_on,mode,reference,note
+      FROM finance_receipts WHERE org_id=$1 AND request_id=$2`, [loan.org_id,input.requestId]);
+    if (existing) {
+      if (existing.loan_id !== loan.id || moneyCents(existing.amount) !== input.amount ||
+          moneyCents(existing.late_fee_amount) !== input.lateFee) throw fail(409, 'Payment request ID was already used for different details');
+      return { ...existing, replayed: true };
+    }
+  }
+  const rows = await loadBalances(t,loan.id);
+  const selected = targetInstallmentId ? rows.filter(row => row.id === targetInstallmentId) : rows;
+  if (targetInstallmentId && !selected.length) throw fail(404, 'Installment not found');
+  const baseAmount = input.amount - input.lateFee;
+  if (baseAmount <= 0) throw fail(400, 'Payment must include an EMI amount');
+  const allocation = allocatePayment(selected,baseAmount);
+  if (allocation.unapplied_cents) throw fail(409, 'Payment exceeds the remaining EMI balance');
+  const receipt = await t.one(`INSERT INTO finance_receipts
+    (org_id,loan_id,request_id,kind,amount,late_fee_amount,paid_on,mode,reference,note,recorded_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    RETURNING id,loan_id,amount,late_fee_amount,paid_on::text AS paid_on,mode,reference,note,created_at`,
+  [loan.org_id,loan.id,input.requestId,kind,fromCents(input.amount),fromCents(input.lateFee),
+    input.paidOn,input.mode,input.reference,input.note,loan.recorded_by]);
+  for (const part of allocation.allocations) await t.q(`INSERT INTO finance_allocations
+    (receipt_id,installment_id,principal_amount,interest_amount) VALUES ($1,$2,$3,$4)`,
+  [receipt.id,part.installment_id,part.principal_amount,part.interest_amount]);
+  const totalOutstanding = installmentBalances(rows).reduce((sum,row) => sum + row.principal_left + row.interest_left,0);
+  if (baseAmount === totalOutstanding && kind === 'payment') {
+    await t.q(`INSERT INTO finance_loan_closures (loan_id,org_id,final_receipt_id,reason,closed_on,closed_by)
+      VALUES ($1,$2,$3,'All scheduled EMIs paid',$4,$5)`,
+    [loan.id,loan.org_id,receipt.id,input.paidOn,loan.recorded_by]);
+    await t.q(`UPDATE finance_loans SET status='closed' WHERE id=$1`, [loan.id]);
+  }
+  return { ...receipt,allocations:allocation.allocations,replayed:false };
+}
 
 r.get('/finance/plans', allowModule('finance'), h(async (req, res) => {
   res.json(await many(`SELECT id,name,months,annual_rate,down_payment_pct,late_fee_flat,active,created_at
@@ -59,12 +125,17 @@ r.get('/finance', allowModule('finance'), h(async (req, res) => {
       f.sale_value,f.down_payment,f.principal,f.total_interest,f.total_due,f.months,f.annual_rate,
       f.first_due_date::text AS first_due_date,f.status,f.created_at,
       u.unit_no,p.name AS project_name,l.lead_number,
-      COALESCE((SELECT sum(fp.amount) FROM finance_payments fp JOIN finance_installments fi ON fi.id=fp.installment_id WHERE fi.loan_id=f.id),0) AS collected,
-      COALESCE((SELECT sum(fi.amount_due) FROM finance_installments fi LEFT JOIN finance_payments fp ON fp.installment_id=fi.id WHERE fi.loan_id=f.id AND fp.id IS NULL),0) AS pending,
-      (SELECT count(*)::int FROM finance_installments fi LEFT JOIN finance_payments fp ON fp.installment_id=fi.id
-       WHERE fi.loan_id=f.id AND fp.id IS NULL AND fi.due_date < $2::date) AS overdue_count
+      COALESCE(c.collected,0) AS collected,COALESCE(bal.pending,0) AS pending,
+      COALESCE(bal.overdue_count,0) AS overdue_count
     FROM finance_loans f JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
     JOIN projects p ON p.id=u.project_id JOIN leads l ON l.id=b.lead_id
+    LEFT JOIN LATERAL (SELECT sum(amount) AS collected FROM finance_receipts WHERE loan_id=f.id) c ON true
+    LEFT JOIN LATERAL (SELECT sum(GREATEST(0,fi.amount_due-COALESCE(a.paid,0)-COALESCE(w.waived,0))) AS pending,
+      count(*) FILTER (WHERE fi.due_date < $2::date AND fi.amount_due-COALESCE(a.paid,0)-COALESCE(w.waived,0)>0)::int AS overdue_count
+      FROM finance_installments fi
+      LEFT JOIN LATERAL (SELECT sum(principal_amount+interest_amount) AS paid FROM finance_allocations WHERE installment_id=fi.id) a ON true
+      LEFT JOIN LATERAL (SELECT sum(interest_amount) AS waived FROM finance_waiver_allocations WHERE installment_id=fi.id) w ON true
+      WHERE fi.loan_id=f.id) bal ON true
     WHERE f.org_id=$1 ORDER BY f.created_at DESC`, [req.user.org,today()]);
   res.json({ loans, summary: {
     total_given: loans.reduce((sum,loan) => sum + Number(loan.principal),0),
@@ -85,16 +156,40 @@ async function detail(id, viewer) {
   if (!canViewAll && !(viewer.role === 'customer' && loan.customer_id === viewer.id)) throw fail(403, 'No access to this loan');
   const { sensitive_data, ...publicLoan } = loan;
   if (canViewAll) publicLoan.applicant = decryptFinanceData(sensitive_data);
-  const installments = await many(`SELECT fi.id,fi.installment_no,fi.due_date::text AS due_date,
-    fi.principal_due,fi.interest_due,fi.amount_due,fp.id AS payment_id,fp.amount AS amount_paid,
-    fp.late_fee,fp.paid_on::text AS paid_on,fp.mode,fp.reference,
-    CASE WHEN fp.id IS NOT NULL THEN 'paid' WHEN fi.due_date < $2::date THEN 'overdue' ELSE 'pending' END AS status
-    FROM finance_installments fi LEFT JOIN finance_payments fp ON fp.installment_id=fi.id
-    WHERE fi.loan_id=$1 ORDER BY fi.installment_no`, [id,today()]);
-  const documents = (await many(`SELECT id,payment_id,category,title,file_name,mime_type,size_bytes,created_at
+  const rows = await loadBalances({ many },id);
+  const ledger = await many(`SELECT r.id,r.kind,r.amount,r.late_fee_amount,r.paid_on::text AS paid_on,r.mode,
+    r.reference,r.note,r.created_at,r.recorded_by,u.name AS recorded_by_name
+    FROM finance_receipts r LEFT JOIN users u ON u.id=r.recorded_by
+    WHERE r.loan_id=$1 ORDER BY r.paid_on DESC,r.created_at DESC,r.id DESC`, [id]);
+  const allocations = await many(`SELECT a.receipt_id,a.installment_id,a.principal_amount,a.interest_amount,fi.installment_no
+    FROM finance_allocations a JOIN finance_receipts r ON r.id=a.receipt_id
+    JOIN finance_installments fi ON fi.id=a.installment_id WHERE r.loan_id=$1
+    ORDER BY r.paid_on DESC,r.created_at DESC,r.id DESC`, [id]);
+  const receiptsById = new Map(ledger.map(receipt => [receipt.id,receipt]));
+  const lastByInstallment = new Map();
+  for (const allocation of allocations) {
+    receiptsById.get(allocation.receipt_id).allocations ??= [];
+    receiptsById.get(allocation.receipt_id).allocations.push(allocation);
+    if (!lastByInstallment.has(allocation.installment_id)) lastByInstallment.set(allocation.installment_id,receiptsById.get(allocation.receipt_id));
+  }
+  const installments = installmentBalances(rows).map(row => {
+    const remaining = row.principal_left + row.interest_left;
+    const paid = moneyCents(row.principal_paid) + moneyCents(row.interest_paid);
+    const latest = lastByInstallment.get(row.id);
+    const status = remaining === 0 ? (moneyCents(row.interest_waived) ? 'settled' : 'paid')
+      : row.due_date < today() ? 'overdue' : paid ? 'partial' : 'pending';
+    return { ...row,principal_left:fromCents(row.principal_left),interest_left:fromCents(row.interest_left),
+      remaining_amount:fromCents(remaining),amount_paid:fromCents(paid),is_partial:paid>0 && remaining>0,
+      payment_id:latest?.id || null,late_fee:latest?.late_fee_amount || 0,
+      paid_on:latest?.paid_on || null,mode:latest?.mode || null,reference:latest?.reference || null,status };
+  });
+  const closure = await one(`SELECT c.*,c.closed_on::text AS closed_on,u.name AS closed_by_name
+    FROM finance_loan_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.loan_id=$1`, [id]);
+  const documents = (await many(`SELECT id,payment_id,receipt_id,category,title,file_name,mime_type,size_bytes,created_at
     FROM finance_documents WHERE org_id=$1 AND loan_id=$2 ORDER BY created_at DESC`, [viewer.org,id]))
     .map(row => signedDocument(row,viewer.org));
-  return { ...publicLoan, installments, documents };
+  return { ...publicLoan,installments,ledger,closure,documents,
+    outstanding:installments.reduce((sum,row) => sum + row.remaining_amount,0) };
 }
 
 r.get('/finance/mine', allow('customer'), h(async (req,res) => {
@@ -172,35 +267,115 @@ r.post('/finance/loans', allow('admin'), h(async (req,res) => {
   res.status(201).json(result);
 }));
 
+async function lockedLoan(t, id, org, actor) {
+  const loan = await t.one(`SELECT f.id,f.org_id,f.customer_id,f.status,f.late_fee_flat,u.unit_no
+    FROM finance_loans f JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
+    WHERE f.id=$1 AND f.org_id=$2 FOR UPDATE OF f`, [id,org]);
+  if (!loan) throw fail(404, 'Finance record not found');
+  if (loan.status !== 'active') throw fail(409, 'Loan is closed');
+  return { ...loan,recorded_by:actor };
+}
+
+r.post('/finance/loans/:id/payments', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id, 'Loan ID');
+  const input = paymentInput(req.body || {});
+  if (!input.requestId) throw fail(400, 'Payment request ID is required');
+  const result = await tx(async t => {
+    const loan = await lockedLoan(t,req.params.id,req.user.org,req.user.id);
+    return { ...await recordReceipt(t,loan,input),customer_id:loan.customer_id,unit_no:loan.unit_no };
+  });
+  if (!result.replayed) await notify(req.user.org,result.customer_id,'payment',
+    `Finance payment for ${result.unit_no} received: INR ${Number(result.amount).toLocaleString('en-IN')}.`, '/finance-portal');
+  res.status(result.replayed ? 200 : 201).json(result);
+}));
+
 r.post('/finance/installments/:id/pay', allow('admin'), h(async (req,res) => {
   uuid(req.params.id, 'Installment ID');
   const b = req.body || {};
-  if (Object.keys(b).some(key => !['paid_on','mode','reference','late_fee'].includes(key))) throw fail(400, 'Unsupported payment field');
-  const paidOn = date(b.paid_on || today(), 'Payment date', { optional: false }).slice(0,10);
-  if (paidOn > today()) throw fail(400, 'Payment date cannot be in the future');
-  const mode = text(b.mode, 'Payment mode', { optional: false, max: 40 });
-  if (!['UPI','NEFT','RTGS','Cheque','Cash','Other'].includes(mode)) throw fail(400, 'Choose a payment mode');
-  const reference = b.reference === undefined ? null : text(b.reference, 'Payment reference', { max: 120 });
   const result = await tx(async t => {
-    const installment = await t.one(`SELECT fi.id,fi.loan_id,fi.amount_due,fi.due_date::text AS due_date,
-      f.org_id,f.customer_id,f.late_fee_flat,f.status,u.unit_no
+    const installment = await t.one(`SELECT fi.id,fi.loan_id,fi.due_date::text AS due_date
       FROM finance_installments fi JOIN finance_loans f ON f.id=fi.loan_id
-      JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
-      WHERE fi.id=$1 AND f.org_id=$2 FOR UPDATE OF fi`, [req.params.id,req.user.org]);
+      WHERE fi.id=$1 AND f.org_id=$2`, [req.params.id,req.user.org]);
     if (!installment) throw fail(404, 'Installment not found');
-    if (installment.status !== 'active') throw fail(409, 'Loan is closed');
-    if (await t.one(`SELECT id FROM finance_payments WHERE installment_id=$1`, [installment.id])) throw fail(409, 'This EMI is already paid');
-    const lateFee = number(b.late_fee ?? (paidOn > installment.due_date ? installment.late_fee_flat : 0),
-      'Late fee', { min: 0, max: 1_000_000, optional: false });
-    const payment = await t.one(`INSERT INTO finance_payments
-      (org_id,installment_id,amount,late_fee,paid_on,mode,reference,recorded_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,installment_id,amount,late_fee,paid_on::text AS paid_on,mode,reference`,
-    [req.user.org,installment.id,Number(installment.amount_due)+lateFee,lateFee,paidOn,mode,reference,req.user.id]);
-    if (!await t.one(`SELECT 1 FROM finance_installments fi LEFT JOIN finance_payments fp ON fp.installment_id=fi.id
-      WHERE fi.loan_id=$1 AND fp.id IS NULL`, [installment.loan_id])) await t.q(`UPDATE finance_loans SET status='closed' WHERE id=$1`, [installment.loan_id]);
-    return { ...payment,loan_id:installment.loan_id,customer_id:installment.customer_id,unit_no:installment.unit_no };
+    const loan = await lockedLoan(t,installment.loan_id,req.user.org,req.user.id);
+    const row = installmentBalances(await loadBalances(t,loan.id)).find(part => part.id === installment.id);
+    const outstanding = row.principal_left + row.interest_left;
+    if (!outstanding) throw fail(409, 'This EMI is already paid');
+    const paidOn = date(b.paid_on || today(), 'Payment date', { optional: false }).slice(0,10);
+    const lateFee = b.late_fee ?? (paidOn > installment.due_date ? loan.late_fee_flat : 0);
+    const input = paymentInput({ ...b,amount:b.amount ?? fromCents(outstanding)+Number(lateFee),late_fee:lateFee });
+    return { ...await recordReceipt(t,loan,input,installment.id),installment_id:installment.id,
+      customer_id:loan.customer_id,unit_no:loan.unit_no };
   });
-  await notify(req.user.org,result.customer_id,'payment',`EMI payment for ${result.unit_no} received: ₹${Number(result.amount).toLocaleString('en-IN')}.`, '/finance-portal');
+  if (!result.replayed) await notify(req.user.org,result.customer_id,'payment',
+    `EMI payment for ${result.unit_no} received: INR ${Number(result.amount).toLocaleString('en-IN')}.`, '/finance-portal');
+  res.status(result.replayed ? 200 : 201).json(result);
+}));
+
+r.post('/finance/loans/:id/close', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id, 'Loan ID');
+  const b = req.body || {};
+  const allowed = ['request_id','final_amount','paid_on','mode','reference','note','waive_interest','late_fee_due','waive_late_fee','reason'];
+  if (Object.keys(b).some(key => !allowed.includes(key))) throw fail(400, 'Unsupported settlement field');
+  uuid(b.request_id, 'Settlement request ID');
+  const reason = text(b.reason, 'Settlement reason', { optional: false, max: 1000 });
+  const waiveInterest = inputCents(b.waive_interest ?? 0, 'Interest waiver');
+  const lateFeeDue = inputCents(b.late_fee_due ?? 0, 'Late fee due');
+  const waiveLateFee = inputCents(b.waive_late_fee ?? 0, 'Late fee waiver');
+  const finalAmount = inputCents(b.final_amount, 'Final settlement amount');
+  if (waiveInterest < 0 || lateFeeDue < 0 || waiveLateFee < 0 || finalAmount < 0) throw fail(400, 'Settlement amounts cannot be negative');
+  const paidOn = date(b.paid_on || today(), 'Settlement date', { optional: false }).slice(0,10);
+  if (paidOn > today()) throw fail(400, 'Settlement date cannot be in the future');
+  const result = await tx(async t => {
+    const loan = await lockedLoan(t,req.params.id,req.user.org,req.user.id);
+    const rows = await loadBalances(t,loan.id);
+    let totals;
+    try { totals = settlementTotals(rows,waiveInterest,lateFeeDue,waiveLateFee); }
+    catch { throw fail(400, 'Waiver exceeds outstanding interest or late fee'); }
+    if (finalAmount !== totals.cash_cents) throw fail(409,
+      `Final settlement must be INR ${fromCents(totals.cash_cents).toFixed(2)} for these waivers`);
+    let waiverLeft = waiveInterest;
+    const waivers = [];
+    for (const row of installmentBalances(rows).reverse()) {
+      const amount = Math.min(waiverLeft,row.interest_left);
+      waiverLeft -= amount;
+      if (amount) waivers.push({ installment_id:row.id,interest_amount:fromCents(amount) });
+    }
+    const waiverByInstallment = new Map(waivers.map(row => [row.installment_id,moneyCents(row.interest_amount)]));
+    const adjusted = rows.map(row => ({ ...row,
+      interest_waived:fromCents(moneyCents(row.interest_waived || 0)+(waiverByInstallment.get(row.id) || 0)) }));
+    const feeCash = lateFeeDue-waiveLateFee;
+    const baseCash = finalAmount-feeCash;
+    const allocation = allocatePayment(adjusted,baseCash);
+    if (allocation.unapplied_cents) throw fail(409, 'Settlement exceeds the outstanding schedule');
+    let receipt = null;
+    if (finalAmount) {
+      const input = paymentInput({ request_id:b.request_id,amount:fromCents(finalAmount),late_fee:fromCents(feeCash),
+        paid_on:paidOn,mode:b.mode,reference:b.reference,note:b.note });
+      receipt = await t.one(`INSERT INTO finance_receipts
+        (org_id,loan_id,request_id,kind,amount,late_fee_amount,paid_on,mode,reference,note,recorded_by)
+        VALUES ($1,$2,$3,'settlement',$4,$5,$6,$7,$8,$9,$10)
+        RETURNING id,amount,late_fee_amount,paid_on::text AS paid_on,mode,reference`,
+      [loan.org_id,loan.id,input.requestId,fromCents(input.amount),fromCents(input.lateFee),
+        input.paidOn,input.mode,input.reference,input.note,req.user.id]);
+      for (const part of allocation.allocations) await t.q(`INSERT INTO finance_allocations
+        (receipt_id,installment_id,principal_amount,interest_amount) VALUES ($1,$2,$3,$4)`,
+      [receipt.id,part.installment_id,part.principal_amount,part.interest_amount]);
+    }
+    const closure = await t.one(`INSERT INTO finance_loan_closures
+      (loan_id,org_id,final_receipt_id,waived_interest,late_fee_due,waived_late_fee,reason,closed_on,closed_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      RETURNING loan_id,final_receipt_id,waived_interest,late_fee_due,waived_late_fee,reason,closed_on::text AS closed_on`,
+    [loan.id,loan.org_id,receipt?.id || null,fromCents(waiveInterest),fromCents(lateFeeDue),
+      fromCents(waiveLateFee),reason,paidOn,req.user.id]);
+    for (const waiver of waivers) await t.q(`INSERT INTO finance_waiver_allocations
+      (loan_id,installment_id,interest_amount) VALUES ($1,$2,$3)`,
+    [loan.id,waiver.installment_id,waiver.interest_amount]);
+    await t.q(`UPDATE finance_loans SET status='closed' WHERE id=$1`, [loan.id]);
+    return { ...closure,receipt,customer_id:loan.customer_id,unit_no:loan.unit_no };
+  });
+  await notify(req.user.org,result.customer_id,'payment',
+    `Finance for ${result.unit_no} was closed with a documented settlement.`, '/finance-portal');
   res.status(201).json(result);
 }));
 
@@ -213,22 +388,23 @@ r.post('/finance/loans/:id/documents', allow('admin'), privateUpload.array('file
     const category = text(req.body?.category, 'Document category', { optional: false, max: 40 });
     if (!['identity','agreement','cheque','bank','receipt','other'].includes(category)) throw fail(400, 'Choose a document category');
     const title = req.body?.title ? text(req.body.title, 'Document title', { optional: false, max: 160 }) : null;
-    const paymentId = req.body?.payment_id || null;
-    if (paymentId) uuid(paymentId, 'Payment ID');
+    const receiptId = req.body?.receipt_id || req.body?.payment_id || null;
+    if (receiptId) uuid(receiptId, 'Receipt ID');
     const loan = await one(`SELECT id FROM finance_loans WHERE id=$1 AND org_id=$2`, [req.params.id,req.user.org]);
     if (!loan) throw fail(404, 'Loan not found');
-    if (paymentId && !await one(`SELECT fp.id FROM finance_payments fp JOIN finance_installments fi ON fi.id=fp.installment_id
-      WHERE fp.id=$1 AND fi.loan_id=$2`, [paymentId,loan.id])) throw fail(400, 'Receipt payment does not belong to this loan');
+    if (receiptId && !await one(`SELECT id FROM finance_receipts WHERE id=$1 AND loan_id=$2`,
+      [receiptId,loan.id])) throw fail(400, 'Receipt does not belong to this loan');
+    const legacyPaymentId = receiptId ? (await one(`SELECT id FROM finance_payments WHERE id=$1`, [receiptId]))?.id || null : null;
     const documents = await tx(async t => {
       const rows = [];
       for (const [index,file] of files.entries()) {
         const fileName = String(file.originalname || '').split(/[\\/]/).pop().slice(0,160);
         const docTitle = title ? (files.length > 1 ? `${title} ${index+1}` : title) : fileName || `Finance document ${index+1}`;
         const document = await t.one(`INSERT INTO finance_documents
-          (org_id,loan_id,payment_id,category,title,file_name,mime_type,size_bytes,storage_key,uploaded_by)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-          RETURNING id,payment_id,category,title,file_name,mime_type,size_bytes,created_at`,
-        [req.user.org,loan.id,paymentId,category,docTitle,fileName || docTitle,file.mimetype,file.size,privateFileKey(req,file),req.user.id]);
+          (org_id,loan_id,payment_id,receipt_id,category,title,file_name,mime_type,size_bytes,storage_key,uploaded_by)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          RETURNING id,payment_id,receipt_id,category,title,file_name,mime_type,size_bytes,created_at`,
+        [req.user.org,loan.id,legacyPaymentId,receiptId,category,docTitle,fileName || docTitle,file.mimetype,file.size,privateFileKey(req,file),req.user.id]);
         rows.push(signedDocument(document,req.user.org));
       }
       return rows;

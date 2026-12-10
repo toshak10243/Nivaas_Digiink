@@ -5,6 +5,7 @@ import { STAGES, stageLabel, SOURCES, ago, dateTime, phone, money, whatsappLink 
 import { ShareModal } from './Inventory.jsx';
 import { prioritizeLead } from '../../../shared/lead-priority.js';
 import LeadImportModal from '../components/LeadImportModal.jsx';
+import BuyerTimeline from '../components/BuyerTimeline.jsx';
 
 export default function Leads({ me, say, go, params }) {
   const role = me.user.role;
@@ -169,7 +170,7 @@ export default function Leads({ me, say, go, params }) {
       )}
 
       {openId && <LeadDrawer id={openId} me={me} say={say} go={go} sellers={sellers} projects={projects || []} onClose={() => go('leads')} onChange={reload} />}
-      {adding && <AddLead me={me} projects={projects || []} say={say} onClose={() => setAdding(false)} onDone={l => { setAdding(false); reload(); go('leads/' + l.lead_number); }} />}
+      {adding && <AddLead me={me} projects={projects || []} say={say} go={go} onClose={() => setAdding(false)} onDone={l => { setAdding(false); reload(); go('leads/' + l.lead_number); }} />}
       {importing && <LeadImportModal onClose={() => setImporting(false)} onDone={message => { setImporting(false); say(message); reload(); }} />}
       {bulkModal === 'delete' && <Modal title={`Delete ${selected.size} leads?`} onClose={() => !busyBulk && setBulkModal(null)} footer={<><button className="btn" disabled={busyBulk} onClick={() => setBulkModal(null)}>Cancel</button><button className="btn danger-btn" disabled={busyBulk} onClick={handleBulkDelete}>{busyBulk ? 'Deleting…' : 'Delete leads'}</button></>}><p>This permanently deletes the selected lead records. This action cannot be undone.</p></Modal>}
     </div>
@@ -403,9 +404,7 @@ function LeadDrawer({ id, me, say, go, sellers, projects, onClose, onChange }) {
         <div className="eyebrow" style={{ marginBottom: 8 }}>Activity</div>
         <div className="noteform"><textarea className="textarea" rows={2} placeholder="What happened? e.g. Called, wants park-facing 3 BHK" value={note} onChange={e => setNote(e.target.value)} aria-label="Note" />
           <div style={{ display: 'flex', gap: 8 }}><button className="btn sm" onClick={() => addEvent('call')} disabled={!note.trim()}><Icon name="phone" />Log call</button><button className="btn sm" onClick={() => addEvent('note')} disabled={!note.trim()}>Add note</button></div></div>
-        <div className="timeline">{l.events.map(e => (
-          <div key={e.id} className="tl"><i className={['assigned', 'reassigned', 'stage', 'visit'].includes(e.kind) ? 's' : ''} /><span><b>{e.body}</b><small className="muted">{e.actor ? e.actor + ' · ' : ''}{ago(e.created_at)} ago</small></span></div>
-        ))}</div>
+        <BuyerTimeline timeline={l.timeline} leadNumber={l.lead_number} compact />
       </div>
       {pick && <PickUnit projectId={l.project_id || projects[0]?.id} onPick={shareUnit} onClose={() => setPick(false)} />}
       {share && <ShareModal {...share} say={say} onClose={() => setShare(null)} />}
@@ -469,9 +468,19 @@ function PickUnit({ projectId, onPick, onClose }) {
   );
 }
 
-function AddLead({ me, projects, say, onClose, onDone }) {
+function AddLead({ me, projects, say, go, onClose, onDone }) {
   const [f, setF] = useState({ name: '', phone: '', email: '', project_id: projects[0]?.id || '', config_pref: '', budget: '', purpose: '', notes: '', auto_assign: true });
   const [busy, setBusy] = useState(false);
+  const [duplicates, setDuplicates] = useState(null);
+  useEffect(() => {
+    if (f.phone.replace(/\D/g,'').length < 10) { setDuplicates(null); return; }
+    setDuplicates(null);
+    let active = true;
+    const timer = setTimeout(() => api.get(`/api/leads/duplicates?phone=${encodeURIComponent(f.phone)}`)
+      .then(result => { if (active) setDuplicates(result); })
+      .catch(() => { if (active) setDuplicates(null); }),350);
+    return () => { active = false; clearTimeout(timer); };
+  }, [f.phone]);
   const set = k => e => setF({ ...f, [k]: e.target.value });
   const submit = async () => { setBusy(true); try { const l = await api.post('/api/leads', f); say(me.user.role === 'broker' ? 'Client registered and protected for you' : 'Lead added'); onDone(l); } catch (e) { say(e.message); } setBusy(false); };
   return (
@@ -484,6 +493,13 @@ function AddLead({ me, projects, say, onClose, onDone }) {
         <Field label="Budget" id="al-b"><input id="al-b" className="input" value={f.budget} onChange={set('budget')} placeholder="₹90 L – 1 Cr" /></Field>
         <Field label="Purpose" id="al-u"><select id="al-u" className="select" value={f.purpose} onChange={set('purpose')}><option value="">—</option><option>Self use</option><option>Investment</option></select></Field>
       </div>
+      {duplicates && (duplicates.matches.length > 0 || duplicates.other_match_exists) && <div className="note" style={{ marginTop:12 }}>
+        <b>Possible matching phone number</b>
+        {duplicates.matches.map(match => <button key={match.id} className="lrow btnrow" style={{ width:'100%',textAlign:'left' }} onClick={() => { onClose(); go(`leads/${match.lead_number}`); }}>
+          <Icon name="user" /><span>{match.name} · <span className="mono">{match.lead_number}</span><small className="muted">{match.project_name || 'No project'} · {stageLabel(match.stage)}</small></span>
+        </button>)}
+        {duplicates.other_match_exists && <p>A matching record belongs to another team member. Ask an admin to review it.</p>}
+      </div>}
       <Field label="Notes" id="al-no"><textarea id="al-no" className="textarea" rows={2} value={f.notes} onChange={set('notes')} /></Field>
       {me.user.role === 'broker' && <div className="note">The first registration of a mobile number is protected for you. If someone else already registered this client, you will see who.</div>}
     </Modal>

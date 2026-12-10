@@ -4,6 +4,7 @@ import { Icon, Pill, Modal, Seg, Field, useLoad, Loading, Empty } from '../compo
 import { money, inr, sqft, date } from '../lib/format.js';
 import { costSheet } from '../lib/pricing.js';
 import ShareModal from '../components/ShareModal.jsx';
+import ShareActivity from '../components/ShareActivity.jsx';
 import EmiCalculatorModal from '../components/EmiCalculatorModal.jsx';
 import DocPreviewModal from '../components/DocPreviewModal.jsx';
 
@@ -26,6 +27,7 @@ export default function Inventory({ me, say, go, params = [] }) {
   const [emiModal, setEmiModal] = useState(null);
   const [costSheetModal, setCostSheetModal] = useState(null);
   const [offerApprovals, setOfferApprovals] = useState(false);
+  const [shareActivity, setShareActivity] = useState(false);
 
   const towerNames = useMemo(() => [...new Set((units || []).map(u => u.tower || '—'))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [units]);
   const visibleUnits = useMemo(() => (units || []).filter(u =>
@@ -88,6 +90,7 @@ export default function Inventory({ me, say, go, params = [] }) {
         </div>
         <div className="inv-actions">
           {me.user.role === 'admin' && <button className="btn" onClick={() => setOfferApprovals(true)}><Icon name="receipt" />Offer approvals</button>}
+          {me.user.role === 'admin' && <button className="btn" onClick={() => setShareActivity(true)}><Icon name="eye" />Link activity</button>}
           <button className="btn" onClick={shareProject}><Icon name="share" />Share project</button>
           <button className="btn sun" onClick={shareLiveSalesKit}>
             <Icon name="link" />{me.user.role === 'broker' ? 'Live Broker Kit' : 'Live Sales Kit'}
@@ -142,6 +145,7 @@ export default function Inventory({ me, say, go, params = [] }) {
       {emiModal && <EmiCalculatorModal {...emiModal} say={say} onClose={() => setEmiModal(null)} />}
       {costSheetModal && <DocPreviewModal type="cost_sheet" data={costSheetModal} say={say} onClose={() => setCostSheetModal(null)} />}
       {offerApprovals && <OfferApprovals say={say} onClose={() => setOfferApprovals(false)} />}
+      {shareActivity && <ShareActivity say={say} go={go} onClose={() => setShareActivity(false)} />}
     </div>
   );
 }

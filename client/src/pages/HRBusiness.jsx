@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api } from '../api/index.js';
 import { Icon, Modal, Field, useLoad, Loading, Empty, Pill } from '../components/ui.jsx';
 import { inr, date } from '../lib/format.js';
+import { payrollCsv } from '../lib/payroll-export.js';
 
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const STATES = [['present', 'Present'], ['absent', 'Absent'], ['half_day', 'Half day'], ['leave', 'Leave']];
@@ -11,6 +12,7 @@ export default function HRBusiness({ me, say, go }) {
   const canEdit = me.user.role === 'admin';
   const [selectedDay, setSelectedDay] = useState(today());
   const [month, setMonth] = useState(today().slice(0, 7));
+  const [payrollMonth,setPayrollMonth] = useState(today().slice(0,7));
   const [person, setPerson] = useState('');
   const [view, setView] = useState('day');
   const [edit, setEdit] = useState(null);
@@ -19,6 +21,14 @@ export default function HRBusiness({ me, say, go }) {
   const [busy, setBusy] = useState(null);
   const [data, reload] = useLoad(() => api.get('/api/hr'), []);
   const [attendance, reloadAttendance] = useLoad(() => api.get(`/api/hr/attendance?month=${month}`), [month]);
+  const exportPayroll = async () => { try {
+    const report = await api.get(`/api/hr/payroll?month=${payrollMonth}`);
+    const blob = new Blob([payrollCsv(report)],{ type:'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');anchor.href=url;anchor.download=`nivaas-payroll-${payrollMonth}.csv`;anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+    say(`Payroll CSV downloaded for ${payrollMonth}`);
+  } catch (error) { say(error.message); } };
   if (!data || !attendance) return <div className="page"><Loading /></div>;
 
   const staff = data.staff;
@@ -34,12 +44,16 @@ export default function HRBusiness({ me, say, go }) {
   const changeDay = value => { setSelectedDay(value); setMonth(value.slice(0, 7)); };
   return <div className="page wide">
     <div className="pagehead"><div style={{ flex: 1 }}><h2>HR &amp; Business</h2><p>Staff, attendance, salary and appraisals from the same accounts used on the Team page.</p></div>
-      {canEdit && <button className="btn sun" onClick={() => go('team')}><Icon name="users" />Manage people in Team</button>}</div>
+      <button className="btn" onClick={() => go('leave')}><Icon name="calendar" />My leave</button>
+      {canEdit && <><label className="muted">Payroll month <input className="input" type="month" value={payrollMonth} max={today().slice(0,7)} onChange={event => setPayrollMonth(event.target.value)} /></label>
+        <button className="btn" onClick={exportPayroll}><Icon name="download" />Export payroll CSV</button>
+        <button className="btn sun" onClick={() => go('team')}><Icon name="users" />Manage people in Team</button></>}</div>
     <div className="kgrid" style={{ marginBottom: 20 }}>
       <div className="card" style={{ padding: 18 }}><small className="muted">People working here</small><h2>{data.summary.people}</h2></div>
       <div className="card" style={{ padding: 18 }}><small className="muted">Present today</small><h2>{data.summary.present_today}</h2></div>
       <div className="card" style={{ padding: 18 }}><small className="muted">Monthly salary cost</small><h2>{inr(data.summary.monthly_salary)}</h2></div>
     </div>
+    {canEdit && <p className="note" style={{ marginBottom:20 }}>Payroll export lists current monthly base salary and recorded attendance for the selected month. It does not calculate deductions or net pay.</p>}
     <div className="card" style={{ marginBottom: 20 }}><div className="card-h"><h3>All staff</h3><span className="muted">{staff.length} accounts · {data.summary.people} active</span></div>
       {staff.length === 0 ? <Empty icon="users" title="No staff yet" /> : <div className="tablewrap"><table><thead><tr>
         <th>Name</th><th>Role / department</th><th>Joining date</th><th>Phone</th><th>Current salary</th><th>Last appraisal</th><th>Status</th><th />
@@ -52,6 +66,7 @@ export default function HRBusiness({ me, say, go }) {
           <button className="btn sm ghost" onClick={() => setAppraise(user)}>Appraisal</button></>}
           <button className="btn sm ghost" onClick={() => setHistoryPerson(user)}>History</button></td>
       </tr>)}</tbody></table></div>}</div>
+    {canEdit && <LeaveApprovals say={say} onChanged={() => { reloadAttendance();reload(); }} />}
     <div className="card"><div className="card-h"><div><h3>Daily attendance</h3><span className="muted">Unmarked days remain visible until recorded.</span></div></div>
       <div className="card-b" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end' }}>
         <Field label="View" id="hr-view"><select id="hr-view" className="select" value={view} onChange={event => setView(event.target.value)}><option value="day">By day</option><option value="month">By month</option></select></Field>
@@ -73,6 +88,33 @@ export default function HRBusiness({ me, say, go }) {
     {edit && <StaffModal user={edit} say={say} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
     {appraise && <AppraisalModal user={appraise} say={say} onClose={() => setAppraise(null)} onSaved={() => { setAppraise(null); reload(); }} />}
     {historyPerson && <HistoryModal user={historyPerson} onClose={() => setHistoryPerson(null)} />}
+  </div>;
+}
+
+function LeaveApprovals({ say,onChanged }) {
+  const [rows,reload] = useLoad(() => api.get('/api/hr/leave-requests'),[]);
+  const [notes,setNotes] = useState({});
+  const [busy,setBusy] = useState('');
+  const decide = async (row,decision) => { setBusy(row.id); try {
+    await api.post(`/api/hr/leave-requests/${row.id}/decision`,{ decision,note:notes[row.id] || '' });
+    await reload();onChanged();say(`Leave ${decision}`);
+  } catch (error) { say(error.message); } finally { setBusy(''); } };
+  const pending = (rows || []).filter(row => row.status === 'pending');
+  const decided = (rows || []).filter(row => row.status !== 'pending');
+  const entry = row => <div key={row.id} className="lrow" style={{ flexWrap:'wrap',alignItems:'start',gap:10 }}>
+    <Icon name="calendar" /><div style={{ flex:1,minWidth:200 }}><b>{row.staff_name} · {date(row.start_day)} – {date(row.end_day)}</b>
+      <small className="muted">{row.department || row.role} · {row.leave_type} · {row.reason}</small>
+      {row.decision_note && <small className="muted">Decision note: {row.decision_note}</small>}
+      {row.status === 'pending' && <textarea className="input" rows="2" style={{ marginTop:8 }} placeholder="Decision note (required to reject)"
+        value={notes[row.id] || ''} onChange={event => setNotes(current => ({ ...current,[row.id]:event.target.value }))} />}</div>
+    {row.status === 'pending' ? <div style={{ display:'flex',gap:6,flexWrap:'wrap' }}>
+      <button className="btn sm sun" disabled={busy === row.id} onClick={() => decide(row,'approved')}>Approve</button>
+      <button className="btn sm ghost" disabled={busy === row.id || !notes[row.id]?.trim()} onClick={() => decide(row,'rejected')}>Reject</button></div>
+      : <Pill s={row.status} label={row.status} />}
+  </div>;
+  return <div className="card" style={{ marginBottom:20 }}><div className="card-h"><h3>Leave requests</h3><span className="muted">{pending.length} awaiting approval</span></div>
+    {!rows ? <Loading /> : <><div className="list">{pending.length ? pending.map(entry) : <div className="card-b muted">No pending requests.</div>}</div>
+      {decided.length > 0 && <details className="card-b"><summary>Past decisions ({decided.length})</summary><div className="list">{decided.map(entry)}</div></details>}</>}
   </div>;
 }
 

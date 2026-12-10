@@ -12,3 +12,5 @@ Validation: from `server`, run `npm run test:checkboxes` against an initialized 
 
 Back up source and database before deploying. Keep server/.env and uploads on the VPS. Run `node db/migrations.js` from the server directory, then restart only the `nivaas` PM2 process. Verify `/health` and compare the served JS/CSS hashes with the release build.
 
+For Finance rollout, configure `FINANCE_DATA_KEY` and SMTP settings in the VPS `server/.env`. From `server/`, run `npm run finance:preflight -- --verify-smtp`, then `npm run finance:preflight -- --send-test=your-test-inbox@example.com`. The test email must arrive before customer EMI reminders are enabled. The preflight checks Finance tables in every ready SaaS workspace.
+
