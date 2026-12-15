@@ -7,13 +7,15 @@
     "dev": "vite",
     "dev:demo": "vite --mode demo",
     "build": "vite build",
-    "build:demo": "vite build --mode demo"
+    "build:demo": "vite build --mode demo",
+    "test:e2e": "node scripts/run-e2e.js"
   },
   "dependencies": {
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.64.1",
     "@vitejs/plugin-react": "4.3.4",
     "vite": "5.4.11",
     "vite-plugin-singlefile": "2.0.3"

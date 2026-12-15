@@ -12,3 +12,5 @@ server/.env.*
 *.log
 .DS_Store
 *.tar.gz
+client/playwright-report/
+client/test-results/

@@ -171,6 +171,16 @@ npm run test:saas:acceptance
 - `npm run verify:local` runs the build, syntax, unit, and API integration checks with temporary databases on local PostgreSQL. The account in `server/.env` `DATABASE_URL` needs permission to create and drop test databases.
 - `npm run test:saas:acceptance` provisions two builders through the Super Admin API and verifies workspace and buyer access, renewals, provider callbacks, visit reminders, and independent recovery. It uses simulated provider responses and disposable PostgreSQL databases. Install `pg_dump` and `pg_restore` or set `PG_BIN` to their directory.
 
+Browser journeys run separately from `npm run verify:local` in `server/`. From `client/`, install the Chromium test browser once and run the desktop and mobile suite:
+
+```powershell
+npm ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+The Playwright suite starts the in-memory demo UI, signs in as builder admin, sales agent, home owner, and EMI customer, and checks their key screens and actions at desktop and phone sizes. It does not call live providers or a PostgreSQL server; the API integration suite covers server behavior. Failed browser runs save screenshots and traces under `client/test-results/`. GitHub Actions runs the browser suite on pushes and pull requests.
+
 For CI or a separately provisioned PostgreSQL test database, set `TEST_DATABASE_URL` to a dedicated database name ending in `_test`, `_testing`, or `_integration`, then run:
 
 ```powershell
