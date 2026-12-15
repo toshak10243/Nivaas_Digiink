@@ -36,6 +36,7 @@ async function checkFinanceTables(databaseUrl, label) {
       to_regclass('finance_installments') IS NOT NULL AS installments,
       to_regclass('finance_payments') IS NOT NULL AS payments,
       to_regclass('finance_receipts') IS NOT NULL AS receipts,
+      to_regclass('finance_receipt_reversals') IS NOT NULL AS reversals,
       to_regclass('finance_allocations') IS NOT NULL AS allocations,
       to_regclass('finance_loan_closures') IS NOT NULL AS closures,
       to_regclass('finance_waiver_allocations') IS NOT NULL AS waivers,
@@ -47,6 +48,14 @@ async function checkFinanceTables(databaseUrl, label) {
         FROM pg_constraint c WHERE c.conrelid='finance_reminder_deliveries'::regclass AND c.contype='c'`);
       requireValue(constraints.some(row => row.definition.includes('email')),
         `${label}: Finance reminder deliveries do not accept email; apply migrations.`);
+    }
+    if (rows[0].reversals && rows[0].closures && rows[0].waivers) {
+      const { rows: columns } = await db.query(`SELECT
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='finance_loan_closures' AND column_name='id') AS closure_id,
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='finance_waiver_allocations' AND column_name='closure_id') AS waiver_closure_id,
+        EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='finance_receipt_reversals'::regclass AND tgname='finance_ledger_immutable') AS immutable_reversals`);
+      for (const [column, exists] of Object.entries(columns[0]))
+        requireValue(exists, `${label}: Finance reversal ${column} migration is missing; apply migrations.`);
     }
   } catch (error) {
     errors.push(`${label}: Finance database check failed: ${error.message}`);

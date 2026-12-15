@@ -620,7 +620,66 @@ export async function runMigrations(db = pool) {
       FROM finance_loans f
       LEFT JOIN LATERAL (SELECT id,paid_on,recorded_by FROM finance_receipts
         WHERE loan_id=f.id ORDER BY paid_on DESC,created_at DESC,id DESC LIMIT 1) last_receipt ON true
-      WHERE f.status='closed' ON CONFLICT (loan_id) DO NOTHING;
+      WHERE f.status='closed' AND NOT EXISTS (SELECT 1 FROM finance_loan_closures c WHERE c.loan_id=f.id)
+      ON CONFLICT DO NOTHING;
+    ALTER TABLE finance_loan_closures ADD COLUMN IF NOT EXISTS id uuid DEFAULT gen_random_uuid();
+    UPDATE finance_loan_closures SET id=gen_random_uuid() WHERE id IS NULL;
+    ALTER TABLE finance_loan_closures ALTER COLUMN id SET NOT NULL;
+    ALTER TABLE finance_waiver_allocations ADD COLUMN IF NOT EXISTS closure_id uuid;
+    UPDATE finance_waiver_allocations w SET closure_id=c.id FROM finance_loan_closures c
+      WHERE w.closure_id IS NULL AND w.loan_id=c.loan_id;
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_waiver_allocations'::regclass
+        AND conname='finance_waiver_allocations_loan_id_fkey'
+        AND confrelid='finance_loan_closures'::regclass) THEN
+        ALTER TABLE finance_waiver_allocations DROP CONSTRAINT finance_waiver_allocations_loan_id_fkey;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_waiver_allocations'::regclass
+        AND conname='finance_waiver_allocations_loan_id_fkey') THEN
+        ALTER TABLE finance_waiver_allocations ADD CONSTRAINT finance_waiver_allocations_loan_id_fkey
+          FOREIGN KEY (loan_id) REFERENCES finance_loans(id) ON DELETE RESTRICT;
+      END IF;
+      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_loan_closures'::regclass
+        AND conname='finance_loan_closures_pkey' AND pg_get_constraintdef(oid)='PRIMARY KEY (loan_id)') THEN
+        ALTER TABLE finance_loan_closures DROP CONSTRAINT finance_loan_closures_pkey;
+        ALTER TABLE finance_loan_closures ADD CONSTRAINT finance_loan_closures_pkey PRIMARY KEY (id);
+      END IF;
+    END $$;
+    CREATE INDEX IF NOT EXISTS finance_loan_closures_loan ON finance_loan_closures(loan_id,created_at DESC);
+    ALTER TABLE finance_waiver_allocations DROP CONSTRAINT IF EXISTS finance_waiver_allocations_loan_id_installment_id_key;
+    ALTER TABLE finance_waiver_allocations ALTER COLUMN closure_id SET NOT NULL;
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_waiver_allocations'::regclass
+        AND conname='finance_waiver_allocations_closure_id_fkey') THEN
+        ALTER TABLE finance_waiver_allocations ADD CONSTRAINT finance_waiver_allocations_closure_id_fkey
+          FOREIGN KEY (closure_id) REFERENCES finance_loan_closures(id) ON DELETE RESTRICT;
+      END IF;
+    END $$;
+    CREATE UNIQUE INDEX IF NOT EXISTS finance_waiver_allocations_closure_installment
+      ON finance_waiver_allocations(closure_id,installment_id);
+    CREATE TABLE IF NOT EXISTS finance_receipt_reversals (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE RESTRICT,
+      receipt_id uuid NOT NULL UNIQUE REFERENCES finance_receipts(id) ON DELETE RESTRICT,
+      closure_id uuid UNIQUE,
+      amount numeric(14,2) NOT NULL CHECK (amount > 0),
+      late_fee_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_amount >= 0),
+      reason text NOT NULL CHECK (length(btrim(reason)) > 0),
+      reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      reversed_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS finance_reversals_loan ON finance_receipt_reversals(loan_id,reversed_at DESC);
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_receipt_reversals'::regclass
+        AND conname='finance_receipt_reversals_closure_id_fkey') THEN
+        ALTER TABLE finance_receipt_reversals ADD CONSTRAINT finance_receipt_reversals_closure_id_fkey
+          FOREIGN KEY (closure_id) REFERENCES finance_loan_closures(id) ON DELETE RESTRICT;
+      END IF;
+    END $$;
     CREATE OR REPLACE FUNCTION reject_finance_ledger_change() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
       RAISE EXCEPTION 'Finance ledger entries cannot be changed or deleted';
@@ -628,7 +687,7 @@ export async function runMigrations(db = pool) {
     DO $$
     DECLARE table_name text;
     BEGIN
-      FOREACH table_name IN ARRAY ARRAY['finance_payments','finance_receipts','finance_allocations','finance_loan_closures','finance_waiver_allocations'] LOOP
+      FOREACH table_name IN ARRAY ARRAY['finance_payments','finance_receipts','finance_allocations','finance_loan_closures','finance_waiver_allocations','finance_receipt_reversals'] LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='finance_ledger_immutable' AND tgrelid=to_regclass(table_name)) THEN
           EXECUTE format('CREATE TRIGGER finance_ledger_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION reject_finance_ledger_change()', table_name);
         END IF;

@@ -1754,7 +1754,7 @@ test('upcoming EMI sends one email and one approved WhatsApp template', async ()
   assert.equal(retriedEmail.status, 'sent');
 });
 
-test('finance partial and advance payments preserve the schedule and early settlement is auditable', async () => {
+test('finance partial payments, settlements and newest-first reversals preserve an auditable ledger', async () => {
   const day = new Date(Date.now()+330*60_000).toISOString().slice(0,10);
   const tomorrow = new Date(Date.now()+330*60_000+86_400_000).toISOString().slice(0,10);
   const typeId = (await fixturePool.query('SELECT id FROM unit_types WHERE project_id=$1 LIMIT 1', [fixtures.project.id])).rows[0].id;
@@ -1806,8 +1806,9 @@ test('finance partial and advance payments preserve the schedule and early settl
   assert.equal((await api(`/api/finance/loans/${id}/payments`, { token:tokens.salesOne,method:'POST',body:{
     request_id:randomUUID(),amount:100,paid_on:day,mode:'UPI',
   } })).response.status,403);
+  const settlementRequestId = randomUUID();
   const closure = await api(`/api/finance/loans/${id}/close`, { token:tokens.admin,method:'POST',body:{
-    request_id:randomUUID(),final_amount:100000,paid_on:day,mode:'RTGS',reference:'CLOSE-104',
+    request_id:settlementRequestId,final_amount:100000,paid_on:day,mode:'RTGS',reference:'CLOSE-104',
     waive_interest:3000,late_fee_due:500,waive_late_fee:500,reason:'Early settlement approved by builder',
   } });
   assert.equal(closure.response.status,201,JSON.stringify(closure.data));
@@ -1834,5 +1835,70 @@ test('finance partial and advance payments preserve the schedule and early settl
   await assert.rejects(fixturePool.query('UPDATE finance_receipts SET amount=1 WHERE id=$1', [partial.data.id]),
     /Finance ledger entries cannot be changed or deleted/);
   await assert.rejects(fixturePool.query('DELETE FROM finance_allocations WHERE receipt_id=$1', [partial.data.id]),
+    /Finance ledger entries cannot be changed or deleted/);
+  const reverseUrl = receiptId => `/api/finance/loans/${id}/receipts/${receiptId}/reverse`;
+  assert.equal((await api(reverseUrl(partial.data.id), { token:tokens.admin,method:'POST',body:{ reason:'Wrong amount' } })).response.status,409);
+  assert.equal((await api(reverseUrl(closure.data.receipt.id), { token:tokens.salesOne,method:'POST',body:{ reason:'Wrong amount' } })).response.status,403);
+  assert.equal((await api(reverseUrl(closure.data.receipt.id), { token:tokens.customerTwo,method:'POST',body:{ reason:'Wrong amount' } })).response.status,403);
+  assert.equal((await api(reverseUrl(closure.data.receipt.id), { token:tokens.admin,method:'POST',body:{ reason:'  ' } })).response.status,400);
+  const reversed = await api(reverseUrl(closure.data.receipt.id), { token:tokens.admin,method:'POST',body:{ reason:'Settlement entered against wrong bank transfer' } });
+  assert.equal(reversed.response.status,201,JSON.stringify(reversed.data));
+  assert.equal(reversed.data.closure_id,closure.data.id);
+  assert.equal(Number(reversed.data.amount),100000);
+  assert.equal((await api(reverseUrl(closure.data.receipt.id), { token:tokens.admin,method:'POST',body:{ reason:'Again' } })).response.status,409);
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.status,'active');
+  assert.equal(detail.data.closure,null);
+  assert.equal(detail.data.closure_history.length,1);
+  assert.equal(detail.data.closure_history[0].reversal_reason,'Settlement entered against wrong bank transfer');
+  assert.equal(Number(detail.data.outstanding),103000,'reversal restores the settlement payment and waived interest');
+  assert.equal(Number(detail.data.ledger.find(row => row.id === closure.data.receipt.id).amount),100000);
+  assert.equal(detail.data.ledger.find(row => row.id === closure.data.receipt.id).reversal_id,reversed.data.id);
+  assert.equal(Number((await api('/api/finance', { token:tokens.admin })).data.loans.find(row => row.id === id).collected),206000);
+  assert.equal((await api(`/api/finance/loans/${id}/payments`, { token:tokens.admin,method:'POST',body:{
+    request_id:settlementRequestId,amount:100000,paid_on:day,mode:'RTGS',
+  } })).response.status,409,'a reversed receipt request ID cannot be replayed');
+  const secondClosure = await api(`/api/finance/loans/${id}/close`, { token:tokens.admin,method:'POST',body:{
+    request_id:randomUUID(),final_amount:100000,paid_on:day,mode:'RTGS',reference:'CORRECT-CLOSE-104',
+    waive_interest:3000,late_fee_due:0,waive_late_fee:0,reason:'Corrected early settlement',
+  } });
+  assert.equal(secondClosure.response.status,201,JSON.stringify(secondClosure.data));
+  assert.notEqual(secondClosure.data.id,closure.data.id);
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.closure_history.length,2);
+  assert.equal(detail.data.closure.reason,'Corrected early settlement');
+  assert.equal(Number(detail.data.outstanding),0);
+  const reverseAgain = await api(reverseUrl(secondClosure.data.receipt.id), { token:tokens.admin,method:'POST',body:{ reason:'Customer transfer was returned' } });
+  assert.equal(reverseAgain.response.status,201,JSON.stringify(reverseAgain.data));
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.status,'active');
+  assert.equal(Number(detail.data.outstanding),103000);
+  const paidInFull = await api(`/api/finance/loans/${id}/payments`, { token:tokens.admin,method:'POST',body:{
+    request_id:randomUUID(),amount:103000,paid_on:day,mode:'NEFT',reference:'FULL-104',
+  } });
+  assert.equal(paidInFull.response.status,201,JSON.stringify(paidInFull.data));
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.status,'closed');
+  assert.equal(detail.data.closure_history.length,3);
+  assert.equal(Number(detail.data.outstanding),0);
+  const customerAfter = (await api('/api/finance/mine', { token:tokens.customerTwo })).data.find(row => row.id === id);
+  assert.equal(customerAfter.ledger.filter(row => row.reversal_id).length,2);
+  assert.equal(customerAfter.applicant,undefined);
+  const afterJourney = (await api('/api/portal', { token:tokens.customerTwo })).data.bookings.find(row => row.id === bookingId).timeline;
+  assert.ok(afterJourney.some(row => row.label === 'Finance reopened; receipt reversed'));
+  assert.equal((await api(reverseUrl(paidInFull.data.id), { token:tokens.admin,method:'POST',body:{ reason:'Final receipt was duplicated' } })).response.status,201);
+  assert.equal((await api(reverseUrl(advance.data.id), { token:tokens.admin,method:'POST',body:{ reason:'Advance receipt was duplicated' } })).response.status,201);
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(detail.data.status,'active');
+  assert.equal(Number(detail.data.outstanding),259000);
+  assert.equal(Number((await api('/api/finance', { token:tokens.admin })).data.loans.find(row => row.id === id).collected),50000);
+  assert.equal((await api(reverseUrl(partial.data.id), { token:tokens.admin,method:'POST',body:{ reason:'Initial amount was incorrect' } })).response.status,201);
+  detail = await api(`/api/finance/loans/${id}`, { token:tokens.admin });
+  assert.equal(Number(detail.data.outstanding),309000);
+  assert.deepEqual(detail.data.installments.map(row => row.status),['pending','pending','pending']);
+  assert.equal(Number((await api('/api/finance', { token:tokens.admin })).data.loans.find(row => row.id === id).collected),0);
+  await assert.rejects(fixturePool.query('UPDATE finance_receipt_reversals SET reason=$2 WHERE id=$1', [reversed.data.id,'Change']),
+    /Finance ledger entries cannot be changed or deleted/);
+  await assert.rejects(fixturePool.query('DELETE FROM finance_receipt_reversals WHERE id=$1', [reversed.data.id]),
     /Finance ledger entries cannot be changed or deleted/);
 });

@@ -13,7 +13,7 @@ export async function buyerTimeline(orgId, leadId, { customer = false, limited =
       AND ($3::uuid IS NULL OR b.customer_id=$3) AND ($4::uuid IS NULL OR b.sold_by=$4)
       AND ($5::uuid IS NULL OR b.broker_id=$5)`, [orgId,leadId,customerId,salesId,brokerId]);
   const bookingIds = bookings.map(row => row.id);
-  const [transitions, payments, bookingDocuments, receipts, closures] = await Promise.all([
+  const [transitions, payments, bookingDocuments, receipts, closures, reversals] = await Promise.all([
     many(`SELECT e.id,e.booking_id,e.kind,e.detail,e.created_at,u.name AS actor
       FROM booking_events e LEFT JOIN users u ON u.id=e.actor_id
       WHERE e.booking_id=ANY($1::uuid[])`, [bookingIds]),
@@ -26,9 +26,14 @@ export async function buyerTimeline(orgId, leadId, { customer = false, limited =
       FROM finance_receipts r JOIN finance_loans f ON f.id=r.loan_id
       JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
       WHERE f.booking_id=ANY($1::uuid[])`, [bookingIds]),
-    many(`SELECT c.loan_id,c.reason,c.waived_interest,c.waived_late_fee,c.closed_on,c.created_at,
+    many(`SELECT c.id,c.loan_id,c.reason,c.waived_interest,c.waived_late_fee,c.closed_on,c.created_at,
       f.booking_id,u.unit_no FROM finance_loan_closures c JOIN finance_loans f ON f.id=c.loan_id
       JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
+      WHERE f.booking_id=ANY($1::uuid[])`, [bookingIds]),
+    many(`SELECT rv.id,rv.receipt_id,rv.amount,rv.reason,rv.reversed_at,rv.closure_id,
+      f.booking_id,u.unit_no,actor.name AS actor FROM finance_receipt_reversals rv
+      JOIN finance_loans f ON f.id=rv.loan_id JOIN bookings b ON b.id=f.booking_id
+      JOIN units u ON u.id=b.unit_id LEFT JOIN users actor ON actor.id=rv.reversed_by
       WHERE f.booking_id=ANY($1::uuid[])`, [bookingIds]),
   ]);
   const rows = [item(`lead-${lead.id}`,'lead','Lead created',lead.lead_number,lead.created_at)];
@@ -43,7 +48,9 @@ export async function buyerTimeline(orgId, leadId, { customer = false, limited =
   for (const p of payments) rows.push(item(p.id,'payment','Payment received',`${p.unit_no}: INR ${Number(p.amount).toLocaleString('en-IN')}${p.milestone ? ` · ${p.milestone}` : ''}`,p.created_at,null,p.booking_id));
   for (const d of bookingDocuments) rows.push(item(d.id,'document','Buyer document added',d.title,d.created_at,null,d.booking_id));
   for (const r of receipts) rows.push(item(r.id,'emi','EMI payment received',`${r.unit_no}: INR ${Number(r.amount).toLocaleString('en-IN')}`,r.created_at,null,r.booking_id));
-  for (const c of closures) rows.push(item(`closure-${c.loan_id}`,'handover','Finance closed',`${c.unit_no}: ${c.reason}`,c.created_at,null,c.booking_id));
+  for (const c of closures) rows.push(item(`closure-${c.id}`,'handover','Finance closed',`${c.unit_no}: ${c.reason}`,c.created_at,null,c.booking_id));
+  for (const rv of reversals) rows.push(item(rv.id,'emi',rv.closure_id ? 'Finance reopened; receipt reversed' : 'EMI receipt reversed',
+    `${rv.unit_no}: INR ${Number(rv.amount).toLocaleString('en-IN')} · ${rv.reason}`,rv.reversed_at,rv.actor,rv.booking_id));
   if (!customer) {
     const [events, visits, messages, leadDocuments] = await Promise.all([
       many(`SELECT e.id,e.kind,e.body,e.created_at,u.name AS actor FROM lead_events e
