@@ -606,6 +606,19 @@ CREATE TABLE IF NOT EXISTS finance_waiver_allocations (
   interest_amount numeric(14,2) NOT NULL CHECK (interest_amount > 0),
   UNIQUE (loan_id,installment_id)
 );
+CREATE TABLE IF NOT EXISTS finance_receipt_reversals (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  loan_id uuid NOT NULL REFERENCES finance_loans(id) ON DELETE RESTRICT,
+  receipt_id uuid NOT NULL UNIQUE REFERENCES finance_receipts(id) ON DELETE RESTRICT,
+  closure_id uuid UNIQUE,
+  amount numeric(14,2) NOT NULL CHECK (amount > 0),
+  late_fee_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (late_fee_amount >= 0),
+  reason text NOT NULL CHECK (length(btrim(reason)) > 0),
+  reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS finance_reversals_loan ON finance_receipt_reversals(loan_id,reversed_at DESC);
 CREATE OR REPLACE FUNCTION reject_finance_ledger_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'Finance ledger entries cannot be changed or deleted';
@@ -613,7 +626,7 @@ END $$;
 DO $$
 DECLARE table_name text;
 BEGIN
-  FOREACH table_name IN ARRAY ARRAY['finance_payments','finance_receipts','finance_allocations','finance_loan_closures','finance_waiver_allocations'] LOOP
+  FOREACH table_name IN ARRAY ARRAY['finance_payments','finance_receipts','finance_allocations','finance_loan_closures','finance_waiver_allocations','finance_receipt_reversals'] LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='finance_ledger_immutable' AND tgrelid=to_regclass(table_name)) THEN
       EXECUTE format('CREATE TRIGGER finance_ledger_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION reject_finance_ledger_change()', table_name);
     END IF;

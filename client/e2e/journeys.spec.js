@@ -74,3 +74,23 @@ test('EMI customer sees schedule, balance and a receipt', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /Finance receipt/ })).toBeVisible();
   await expect(page.getByText('Applied to EMIs')).toBeVisible();
 });
+
+test('admin reverses a receipt and the EMI customer sees the correction', async ({ page }) => {
+  await signIn(page, 'Builder admin');
+  await openPage(page, 'finance', 'Finance', 'Finance');
+  await page.getByRole('button', { name:'Open',exact:true }).first().click();
+  const loan = page.getByRole('dialog', { name:/Finance customer|·/ }).first();
+  await expect(page.getByRole('heading', { name:'Payment ledger' })).toBeVisible();
+  await page.getByRole('button', { name:'Reverse',exact:true }).click();
+  const reversal = page.getByRole('dialog', { name:'Reverse finance receipt' });
+  await reversal.getByLabel('Reason for reversal').fill('Duplicate bank entry in test');
+  await reversal.getByRole('button', { name:'Reverse receipt' }).click();
+  await expect(page.getByText('Duplicate bank entry in test')).toBeVisible();
+  await loan.getByRole('button', { name:'Done' }).click();
+  await page.getByRole('button', { name:'Open profile menu' }).click();
+  await page.locator('.profile-role-switch select').selectOption('customer');
+  await openPage(page, 'finance-portal', 'My EMIs', 'My EMIs');
+  await expect(page.getByRole('button', { name:/Reversed/ })).toBeVisible();
+  await page.getByRole('button', { name:/Reversed/ }).click();
+  await expect(page.getByText('Duplicate bank entry in test')).toBeVisible();
+});

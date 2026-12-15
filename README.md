@@ -223,6 +223,8 @@ The second command sends one test email. Check its arrival in the inbox before r
 
 Finance admins can record part payments on an EMI or an advance against the loan. Advance money fills the oldest unpaid EMI first, then upcoming EMIs; the original flat-interest schedule remains unchanged. Each receipt records the payment date, amount, late fee, mode, reference, operator, and allocation across EMIs. Admins can close a loan with a documented final payment, interest waiver, and late-fee waiver. Outstanding principal cannot be waived. Receipts, allocations, and closure records are protected from updates and deletes in the database; the customer EMI portal shows the same payment history. Deploy the database migration before using these controls.
 
+Admins can reverse the newest effective Finance receipt with a required reason. The original receipt and its allocations remain immutable; a separate immutable reversal records the amount, date and admin. Reversed receipts stop counting toward collections and EMI balances. If the receipt closed a loan, reversal reopens it, removes that closure's waivers from the effective balance, and permits a new payment or settlement. Older receipts can be reversed after newer effective receipts are reversed. Both the admin ledger and customer EMI portal show the correction, and the buyer timeline records it.
+
 ```bash
 docker compose up -d --wait db
 docker compose build app

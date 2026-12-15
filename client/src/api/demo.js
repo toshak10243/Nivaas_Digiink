@@ -31,7 +31,7 @@ const hrAttendance = [];
 const hrAppraisals = [];
 const hrLeaveRequests = [];
 const hrToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
-const financePlans = [], financeLoans = [], financeInstallments = [], financeReceipts = [], financeAllocations = [], financeWaivers = [], financeClosures = [], financeDocuments = [];
+const financePlans = [], financeLoans = [], financeInstallments = [], financeReceipts = [], financeAllocations = [], financeWaivers = [], financeClosures = [], financeReversals = [], financeDocuments = [];
 const U = id => users.find(u => u.id === id);
 const media = f => `/uploads/sample/${f}`;
 const projects = [], types = [], towers = [], units = [], mediaRows = [], updates = [];
@@ -463,11 +463,13 @@ on('POST', '/api/hr/appraisals/:id', (p, b) => {
   teamMemberHistory.push({ id: nid('history'), user_id: user.id, field: 'salary', old_value: oldSalary, new_value: newSalary, changed_by_name: me.name, changed_at: now() });
   return clone(row);
 });
+const financeReversal = receiptId => financeReversals.find(row => row.receipt_id === receiptId);
 const financePart = part => {
-  const applied = financeAllocations.filter(row => row.installment_id === part.id);
+  const applied = financeAllocations.filter(row => row.installment_id === part.id && !financeReversal(row.receipt_id));
   const principalPaid = applied.reduce((sum,row) => sum + Number(row.principal_amount),0);
   const interestPaid = applied.reduce((sum,row) => sum + Number(row.interest_amount),0);
-  const interestWaived = financeWaivers.filter(row => row.installment_id === part.id).reduce((sum,row) => sum + Number(row.interest_amount),0);
+  const interestWaived = financeWaivers.filter(row => row.installment_id === part.id &&
+    !financeReversals.some(reversal => reversal.closure_id === row.closure_id)).reduce((sum,row) => sum + Number(row.interest_amount),0);
   const principalLeft = Math.max(0,Math.round((Number(part.principal_due)-principalPaid)*100)/100);
   const interestLeft = Math.max(0,Math.round((Number(part.interest_due)-interestPaid-interestWaived)*100)/100);
   const remaining = Math.round((principalLeft+interestLeft)*100)/100;
@@ -482,7 +484,7 @@ const financePart = part => {
 const financeRows = () => financeLoans.map(loan => {
   const booking = bookings.find(row => row.id === loan.booking_id), unit = UN(booking.unit_id);
   const parts = financeInstallments.filter(row => row.loan_id === loan.id).map(financePart);
-  const collected = financeReceipts.filter(row => row.loan_id === loan.id).reduce((sum,row) => sum + Number(row.amount),0);
+  const collected = financeReceipts.filter(row => row.loan_id === loan.id && !financeReversal(row.id)).reduce((sum,row) => sum + Number(row.amount),0);
   const unpaid = parts.filter(part => part.remaining_amount > 0);
   return { ...loan, unit_no: unit.unit_no, project_name: P(unit.project_id).name,
     lead_number: leads.find(row => row.id === booking.lead_id)?.lead_number,
@@ -498,9 +500,14 @@ const financeDetail = id => {
   return clone({ ...safe, ...(canSeeAll ? { applicant } : {}),
     installments: financeInstallments.filter(row => row.loan_id === id).map(financePart),
     ledger: financeReceipts.filter(row => row.loan_id === id).slice().reverse().map(row => ({ ...row,
+      ...(financeReversal(row.id) ? { reversal_id:financeReversal(row.id).id,reversal_reason:financeReversal(row.id).reason,
+        reversed_at:financeReversal(row.id).reversed_at,reversed_by_name:financeReversal(row.id).reversed_by_name } : {}),
       allocations: financeAllocations.filter(part => part.receipt_id === row.id).map(part => ({ ...part,
         installment_no: financeInstallments.find(item => item.id === part.installment_id)?.installment_no })) })),
-    closure: financeClosures.find(row => row.loan_id === id) || null,
+    closure: financeClosures.filter(row => row.loan_id === id && !financeReversals.some(reversal => reversal.closure_id === row.id)).at(-1) || null,
+    closure_history: financeClosures.filter(row => row.loan_id === id).map(row => { const reversal=financeReversals.find(item => item.closure_id === row.id);
+      return { ...row, ...(reversal ? { reversal_id:reversal.id,reversal_reason:reversal.reason,
+        reversed_at:reversal.reversed_at,reversed_by_name:reversal.reversed_by_name } : {}) }; }),
     outstanding: loan.pending,documents: financeDocuments.filter(row => row.loan_id === id) });
 };
 on('GET', '/api/finance/plans', () => { needModule('finance'); return clone(financePlans); });
@@ -563,7 +570,8 @@ const recordDemoReceipt = (loan, b, onlyInstallment = null, kind = 'payment') =>
   const amount = Math.round(Number(b.amount)*100), fee = Math.round(Number(b.late_fee || 0)*100);
   if (!Number.isSafeInteger(amount) || amount <= 0 || !Number.isSafeInteger(fee) || fee < 0 || fee > amount) throw err(400, 'Enter a valid payment amount');
   const previous = financeReceipts.find(row => row.request_id && row.request_id === b.request_id);
-  if (previous) return clone({ ...previous,replayed:true });
+  if (previous) { if (financeReversal(previous.id)) throw err(409,'This payment was reversed; use a new request ID for the correction');
+    return clone({ ...previous,replayed:true }); }
   let remaining = amount-fee;
   const parts = financeInstallments.filter(row => row.loan_id === loan.id && (!onlyInstallment || row.id === onlyInstallment)).sort((a,c) => a.due_date.localeCompare(c.due_date));
   const allocations = [];
@@ -580,8 +588,8 @@ const recordDemoReceipt = (loan, b, onlyInstallment = null, kind = 'payment') =>
   financeReceipts.push(receipt);
   allocations.forEach(part => financeAllocations.push({ receipt_id:receipt.id,...part }));
   if (kind === 'payment' && financeInstallments.filter(row => row.loan_id === loan.id).every(row => financePart(row).remaining_amount === 0)) {
-    loan.status = 'closed'; financeClosures.push({ loan_id:loan.id,final_receipt_id:receipt.id,waived_interest:0,
-      late_fee_due:0,waived_late_fee:0,reason:'All scheduled EMIs paid',closed_on:receipt.paid_on,closed_by_name:me.name });
+    loan.status = 'closed'; financeClosures.push({ id:nid('fclose'),loan_id:loan.id,final_receipt_id:receipt.id,waived_interest:0,
+      late_fee_due:0,waived_late_fee:0,reason:'All scheduled EMIs paid',closed_on:receipt.paid_on,closed_by_name:me.name,created_at:now() });
   }
   return clone({ ...receipt,allocations,customer_id:loan.customer_id,replayed:false });
 };
@@ -591,6 +599,21 @@ on('POST', '/api/finance/installments/:id/pay', (p,b) => {
   const balance = financePart(part); if (!balance.remaining_amount) throw err(409, 'This EMI is already paid');
   const loan = financeLoans.find(row => row.id === part.loan_id), fee = Number(b.late_fee ?? (b.paid_on > part.due_date ? loan.late_fee_flat : 0));
   return recordDemoReceipt(loan,{ ...b,amount:b.amount ?? balance.remaining_amount+fee,late_fee:fee },part.id);
+});
+on('POST', '/api/finance/loans/:id/receipts/:receiptId/reverse', (p,b) => {
+  need('admin');if (Object.keys(b || {}).some(key => key !== 'reason') || !b.reason?.trim()) throw err(400,'Reversal reason is required');
+  const loan = financeLoans.find(row => row.id === p.id);if (!loan) throw err(404,'Finance record not found');
+  const latest = financeReceipts.filter(row => row.loan_id === loan.id && !financeReversal(row.id)).at(-1);
+  if (!latest || latest.id !== p.receiptId) throw err(409,'Reverse the newest active receipt first');
+  const closure = financeClosures.filter(row => row.loan_id === loan.id && !financeReversals.some(reversal => reversal.closure_id === row.id)).at(-1);
+  if (loan.status === 'closed' && closure?.final_receipt_id !== latest.id) throw err(409,'A closed loan can only reopen by reversing its final receipt');
+  const reversal = { id:nid('frev'),loan_id:loan.id,receipt_id:latest.id,
+    closure_id:closure?.final_receipt_id === latest.id ? closure.id : null,
+    amount:latest.amount,late_fee_amount:latest.late_fee_amount,reason:b.reason.trim(),
+    reversed_at:now(),reversed_by_name:me.name };
+  financeReversals.push(reversal);if (reversal.closure_id) loan.status='active';
+  notify(loan.customer_id,'payment',`Finance receipt was reversed. Your EMI balance has been updated.`,'/finance-portal');
+  return clone(reversal);
 });
 on('POST', '/api/finance/loans/:id/close', (p,b) => {
   need('admin'); const loan = financeLoans.find(row => row.id === p.id); if (!loan) throw err(404, 'Finance record not found');
@@ -603,12 +626,13 @@ on('POST', '/api/finance/loans/:id/close', (p,b) => {
   if (waiver < 0 || waiver > interest || feeDue < 0 || feeWaiver < 0 || feeWaiver > feeDue) throw err(400, 'Invalid settlement waiver');
   const expected = Math.round((principal+interest-waiver+feeDue-feeWaiver)*100)/100;
   if (Math.abs(Number(b.final_amount)-expected) > 0.001) throw err(409, 'Final amount does not match settlement');
+  const closureId = nid('fclose');
   let left = Math.round(waiver*100);
   for (const part of parts.slice().reverse()) { const amount = Math.min(left,Math.round(part.interest_left*100)); left -= amount;
-    if (amount) financeWaivers.push({ loan_id:loan.id,installment_id:part.id,interest_amount:amount/100 }); }
+    if (amount) financeWaivers.push({ loan_id:loan.id,closure_id:closureId,installment_id:part.id,interest_amount:amount/100 }); }
   const receipt = expected ? recordDemoReceipt(loan,{ ...b,amount:expected,late_fee:feeDue-feeWaiver },null,'settlement') : null;
-  loan.status = 'closed'; const closure = { loan_id:loan.id,final_receipt_id:receipt?.id || null,waived_interest:waiver,
-    late_fee_due:feeDue,waived_late_fee:feeWaiver,reason:b.reason,closed_on:b.paid_on || hrToday(),closed_by_name:me.name };
+  loan.status = 'closed'; const closure = { id:closureId,loan_id:loan.id,final_receipt_id:receipt?.id || null,waived_interest:waiver,
+    late_fee_due:feeDue,waived_late_fee:feeWaiver,reason:b.reason,closed_on:b.paid_on || hrToday(),closed_by_name:me.name,created_at:now() };
   financeClosures.push(closure); return clone({ ...closure,receipt });
 });
 on('POST', '/api/finance/loans/:id/documents', (p, b) => { need('admin'); if (!financeLoans.some(row => row.id === p.id)) throw err(404, 'Loan not found'); const files = b.getAll('files'); const rows = files.map(file => { const row = { id: nid('fdoc'), loan_id: p.id, receipt_id: b.get('receipt_id') || b.get('payment_id') || null, category: b.get('category') || 'other', title: file.name, file_name: file.name, mime_type: file.type, size_bytes: file.size, created_at: now(), url: URL.createObjectURL(file) }; financeDocuments.push(row); return row; }); return clone(rows); });
@@ -805,7 +829,13 @@ const timelineFor = (leadId, customer = false, limited = false) => {
   }
   for (const c of financeClosures.filter(row => financeLoans.some(f => f.id === row.loan_id && ids.has(f.booking_id)))) {
     const f = financeLoans.find(x => x.id === c.loan_id);
-    rows.push({ id:`closure-${c.loan_id}`,kind:'handover',label:'Finance closed',detail:c.reason,at:c.created_at || c.closed_on,booking_id:f.booking_id });
+    rows.push({ id:`closure-${c.id}`,kind:'handover',label:'Finance closed',detail:c.reason,at:c.created_at || c.closed_on,booking_id:f.booking_id });
+  }
+  for (const reversal of financeReversals.filter(row => financeLoans.some(f => f.id === row.loan_id && ids.has(f.booking_id)))) {
+    const loan = financeLoans.find(row => row.id === reversal.loan_id), booking = bookings.find(row => row.id === loan.booking_id);
+    rows.push({ id:reversal.id,kind:'emi',label:reversal.closure_id ? 'Finance reopened; receipt reversed' : 'EMI receipt reversed',
+      detail:`${UN(booking.unit_id)?.unit_no}: INR ${Number(reversal.amount).toLocaleString('en-IN')} · ${reversal.reason}`,
+      at:reversal.reversed_at,actor:reversal.reversed_by_name,booking_id:booking.id });
   }
   if (!customer) {
     for (const e of events.filter(row => row.lead_id === leadId)) rows.push({ id:e.id,kind:e.kind,label:e.kind === 'call' ? 'Call' : e.kind === 'note' ? 'Note' : 'Lead activity',detail:e.body,at:e.created_at,actor:U(e.actor_id)?.name });

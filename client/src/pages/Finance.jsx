@@ -106,10 +106,13 @@ function LoanModal({ id, admin, say, onClose }) {
   const [advance, setAdvance] = useState(false);
   const [closing, setClosing] = useState(false);
   const [receipt, setReceipt] = useState(null);
+  const [reversing, setReversing] = useState(null);
   const [category, setCategory] = useState('identity');
   const [paymentId, setPaymentId] = useState('');
   const [uploading, setUploading] = useState(false);
   if (!loan) return <Modal title="Finance customer" onClose={onClose} wide><Loading /></Modal>;
+  const latestActiveReceipt = loan.ledger.filter(item => !item.reversal_id)
+    .sort((a,b) => new Date(b.created_at)-new Date(a.created_at) || b.id.localeCompare(a.id))[0];
   const upload = async event => {
     const files = [...(event.target.files || [])]; if (!files.length) return;
     const form = new FormData(); form.append('category',category); if (paymentId) form.append('receipt_id',paymentId);
@@ -129,6 +132,9 @@ function LoanModal({ id, admin, say, onClose }) {
     {loan.closure && <p className="note" style={{ marginTop: 16 }}><b>Loan closed on {date(loan.closure.closed_on)}</b><br />
       {loan.closure.reason} · Interest waived {inr(loan.closure.waived_interest)} · Late fee waived {inr(loan.closure.waived_late_fee)}
     </p>}
+    {loan.closure_history?.filter(item => item.reversal_id).map(item => <p className="note" key={item.id}>
+      Earlier closure on {date(item.closed_on)} was reversed on {date(item.reversed_at)} by {item.reversed_by_name || 'Admin'}: {item.reversal_reason}
+    </p>)}
     <h3 style={{ marginTop: 22 }}>EMI schedule</h3><div className="tablewrap"><table><thead><tr><th>#</th><th>Due date</th><th>EMI</th><th>Paid</th><th>Remaining</th><th>Status</th><th /></tr></thead><tbody>
       {loan.installments.map(row => <tr key={row.id}><td>{row.installment_no}</td><td>{date(row.due_date)}</td><td>{inr(row.amount_due)}</td><td>{inr(row.amount_paid)}</td><td>{inr(row.remaining_amount)}</td>
         <td><Pill s={row.status} label={row.is_partial && row.status === 'overdue' ? 'Part paid · Overdue' : statusName(row.status)} /></td>
@@ -136,10 +142,15 @@ function LoanModal({ id, admin, say, onClose }) {
           : row.payment_id ? <button className="btn sm" onClick={() => setReceipt(loan.ledger.find(item => item.id === row.payment_id))}>Receipt</button> : null}</td></tr>)}
     </tbody></table></div>
     <h3 style={{ marginTop: 22 }}>Payment ledger</h3>
-    <p className="muted">Receipts and allocations are permanent records. Advance money is applied to the next scheduled EMIs.</p>
-    {loan.ledger.length ? <div className="tablewrap"><table><thead><tr><th>Date</th><th>Receipt</th><th>Amount</th><th>Late fee</th><th>Mode</th><th>Recorded by</th><th /></tr></thead><tbody>
-      {loan.ledger.map(item => <tr key={item.id}><td>{date(item.paid_on)}</td><td className="mono">{item.id.slice(0,8).toUpperCase()}</td><td>{inr(item.amount)}</td><td>{inr(item.late_fee_amount)}</td><td>{item.mode}</td><td>{item.recorded_by_name || 'System'}</td>
-        <td><button className="btn sm" onClick={() => setReceipt(item)}>View receipt</button></td></tr>)}
+    <p className="muted">Receipts and reversals are permanent records. Reverse the newest active receipt first; the customer balance is recalculated.</p>
+    {loan.ledger.length ? <div className="tablewrap"><table><thead><tr><th>Date</th><th>Receipt</th><th>Amount</th><th>Late fee</th><th>Mode</th><th>Status</th><th>Recorded by</th><th /></tr></thead><tbody>
+      {loan.ledger.map(item => <React.Fragment key={item.id}><tr><td>{date(item.paid_on)}</td><td className="mono">{item.id.slice(0,8).toUpperCase()}</td><td>{inr(item.amount)}</td><td>{inr(item.late_fee_amount)}</td><td>{item.mode}</td><td>{item.reversal_id ? 'Reversed' : 'Effective'}</td><td>{item.recorded_by_name || 'System'}</td>
+        <td><button className="btn sm" onClick={() => setReceipt(item)}>View receipt</button>
+          {admin && !item.reversal_id && item.id === latestActiveReceipt?.id &&
+            (loan.status === 'active' || loan.closure?.final_receipt_id === item.id) &&
+            <button className="btn sm ghost" onClick={() => setReversing(item)}>Reverse</button>}</td></tr>
+        {item.reversal_id && <tr><td>{date(item.reversed_at)}</td><td className="mono">Reversal</td><td>−{inr(item.amount)}</td><td>−{inr(item.late_fee_amount)}</td><td colSpan="2">{item.reversal_reason}</td><td>{item.reversed_by_name || 'Admin'}</td><td>Recorded</td></tr>}
+      </React.Fragment>)}
     </tbody></table></div> : <p className="muted">No payments recorded yet.</p>}
     <h3 style={{ marginTop: 22 }}>Documents &amp; receipts</h3>
     {loan.documents.length ? <div className="list">{loan.documents.map(document => <a className="lrow" key={document.id} href={api.media(document.url)} target="_blank" rel="noreferrer"><Icon name="download" /><div><b>{document.title}</b><small className="muted">{document.category} · {date(document.created_at)}</small></div></a>)}</div> : <p className="muted">No documents uploaded yet.</p>}
@@ -149,6 +160,7 @@ function LoanModal({ id, admin, say, onClose }) {
     {pay && <PaymentModal installment={pay} loan={loan} say={say} onClose={() => setPay(null)} onSaved={() => { setPay(null); reload(); }} />}
     {advance && <PaymentModal loan={loan} say={say} onClose={() => setAdvance(false)} onSaved={() => { setAdvance(false); reload(); }} />}
     {closing && <ClosureModal loan={loan} say={say} onClose={() => setClosing(false)} onSaved={() => { setClosing(false); reload(); }} />}
+    {reversing && <ReversalModal loan={loan} receipt={reversing} say={say} onClose={() => setReversing(null)} onSaved={() => { setReversing(null); reload(); }} />}
     {receipt && <ReceiptModal loan={loan} receipt={receipt} onClose={() => setReceipt(null)} />}
   </Modal>;
 }
@@ -206,9 +218,25 @@ function ReceiptModal({ loan, receipt, onClose }) {
   return <Modal title={`Finance receipt ${receipt.id.slice(0,8).toUpperCase()}`} onClose={onClose} footer={<button className="btn sun" onClick={onClose}>Done</button>}>
     <p><b>{loan.applicant_name}</b> · {loan.unit_no} · {loan.project_name}</p>
     <p>Lead Number: <b className="mono">{loan.lead_number}</b></p>
+    {receipt.reversal_id && <p className="note"><b>REVERSED</b> on {date(receipt.reversed_at)} by {receipt.reversed_by_name || 'Admin'}: {receipt.reversal_reason}. This receipt no longer counts toward the loan balance.</p>}
     <div className="specs"><div><span>Paid on</span><b>{date(receipt.paid_on)}</b></div><div><span>Total received</span><b>{inr(receipt.amount)}</b></div><div><span>Late fee</span><b>{inr(receipt.late_fee_amount)}</b></div><div><span>Mode</span><b>{receipt.mode}</b></div><div><span>Reference</span><b>{receipt.reference || '—'}</b></div><div><span>Recorded by</span><b>{receipt.recorded_by_name || 'System'}</b></div></div>
     <div><b>Applied to EMIs</b>{receipt.allocations?.length ? receipt.allocations.map(part => <p key={part.installment_id}>EMI #{part.installment_no}: principal {inr(part.principal_amount)} · interest {inr(part.interest_amount)}</p>) : <p className="muted">Late fee only</p>}</div>
     {receipt.note && <p className="note">{receipt.note}</p>}
+  </Modal>;
+}
+
+function ReversalModal({ loan, receipt, say, onClose, onSaved }) {
+  const [reason,setReason] = useState('');
+  const [busy,setBusy] = useState(false);
+  const save = async () => { setBusy(true);try {
+    await api.post(`/api/finance/loans/${loan.id}/receipts/${receipt.id}/reverse`,{ reason:reason.trim() });
+    say('Receipt reversed; EMI balance updated');onSaved();
+  } catch (error) { say(error.message);setBusy(false); } };
+  return <Modal title="Reverse finance receipt" onClose={onClose} footer={<><button className="btn ghost" onClick={onClose}>Cancel</button>
+    <button className="btn danger-btn" disabled={busy || !reason.trim()} onClick={save}>Reverse receipt</button></>}>
+    <p className="note">Reverse receipt {receipt.id.slice(0,8).toUpperCase()} for {inr(receipt.amount)}. The original receipt stays in the ledger. Its EMI allocations and late fee stop counting, and the buyer will be notified.</p>
+    {loan.closure?.final_receipt_id === receipt.id && <p className="note">This will reopen the loan and undo the closure waivers. A new payment or settlement can close it again.</p>}
+    <Field label="Reason for reversal" id="fi-reversal-reason"><textarea id="fi-reversal-reason" className="input" rows="3" maxLength="1000" value={reason} onChange={event => setReason(event.target.value)} /></Field>
   </Modal>;
 }
 
@@ -223,7 +251,7 @@ function CustomerFinance() {
         {loan.closure && <p className="note" style={{ marginTop: 12 }}>Closed on {date(loan.closure.closed_on)} · Interest waived {inr(loan.closure.waived_interest)} · Late fee waived {inr(loan.closure.waived_late_fee)}</p>}</div>
       <div className="tablewrap"><table><thead><tr><th>#</th><th>Due date</th><th>EMI</th><th>Paid</th><th>Remaining</th><th>Status</th></tr></thead><tbody>{loan.installments.map(row => <tr key={row.id}>
         <td>{row.installment_no}</td><td>{date(row.due_date)}</td><td>{inr(row.amount_due)}</td><td>{inr(row.amount_paid)}</td><td>{inr(row.remaining_amount)}</td><td><Pill s={row.status} label={row.is_partial && row.status === 'overdue' ? 'Part paid · Overdue' : statusName(row.status)} /></td></tr>)}</tbody></table></div>
-      <div className="card-b"><h3>Receipts</h3>{loan.ledger.length ? <div className="list">{loan.ledger.map(item => <button className="lrow btnrow" key={item.id} onClick={() => setReceipt({ loan, item })}><Icon name="receipt" /><div style={{ flex: 1 }}><b>{inr(item.amount)} · {date(item.paid_on)}</b><small className="muted">Receipt {item.id.slice(0,8).toUpperCase()} · {item.mode}</small></div></button>)}</div> : <p className="muted">No receipts yet.</p>}
+      <div className="card-b"><h3>Receipts</h3>{loan.ledger.length ? <div className="list">{loan.ledger.map(item => <button className="lrow btnrow" key={item.id} onClick={() => setReceipt({ loan, item })}><Icon name="receipt" /><div style={{ flex: 1 }}><b>{inr(item.amount)} · {date(item.paid_on)}{item.reversal_id ? ' · Reversed' : ''}</b><small className="muted">Receipt {item.id.slice(0,8).toUpperCase()} · {item.mode}</small></div></button>)}</div> : <p className="muted">No receipts yet.</p>}
         <h3 style={{ marginTop: 18 }}>Documents</h3>{loan.documents.length ? <div className="list">{loan.documents.map(document => <a className="lrow" key={document.id} href={api.media(document.url)} target="_blank" rel="noreferrer"><Icon name="download" /><div><b>{document.title}</b><small className="muted">{document.category}</small></div></a>)}</div> : <p className="muted">No documents uploaded yet.</p>}</div>
     </div>)}
     {receipt && <ReceiptModal loan={receipt.loan} receipt={receipt.item} onClose={() => setReceipt(null)} />}

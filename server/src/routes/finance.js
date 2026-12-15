@@ -24,9 +24,11 @@ async function loadBalances(db, loanId) {
       COALESCE(w.interest_waived,0) AS interest_waived
     FROM finance_installments fi
     LEFT JOIN LATERAL (SELECT sum(a.principal_amount) AS principal_paid,sum(a.interest_amount) AS interest_paid
-      FROM finance_allocations a WHERE a.installment_id=fi.id) p ON true
+      FROM finance_allocations a WHERE a.installment_id=fi.id
+        AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.receipt_id=a.receipt_id)) p ON true
     LEFT JOIN LATERAL (SELECT sum(w.interest_amount) AS interest_waived
-      FROM finance_waiver_allocations w WHERE w.installment_id=fi.id) w ON true
+      FROM finance_waiver_allocations w WHERE w.installment_id=fi.id
+        AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.closure_id=w.closure_id)) w ON true
     WHERE fi.loan_id=$1 ORDER BY fi.due_date,fi.installment_no`, [loanId]);
 }
 
@@ -48,9 +50,11 @@ const paymentInput = body => {
 
 async function recordReceipt(t, loan, input, targetInstallmentId = null, kind = 'payment') {
   if (input.requestId) {
-    const existing = await t.one(`SELECT id,loan_id,amount,late_fee_amount,paid_on::text AS paid_on,mode,reference,note
-      FROM finance_receipts WHERE org_id=$1 AND request_id=$2`, [loan.org_id,input.requestId]);
+    const existing = await t.one(`SELECT r.id,r.loan_id,r.amount,r.late_fee_amount,r.paid_on::text AS paid_on,r.mode,r.reference,r.note,
+      rv.id AS reversal_id FROM finance_receipts r LEFT JOIN finance_receipt_reversals rv ON rv.receipt_id=r.id
+      WHERE r.org_id=$1 AND r.request_id=$2`, [loan.org_id,input.requestId]);
     if (existing) {
+      if (existing.reversal_id) throw fail(409, 'This payment was reversed; use a new request ID for the correction');
       if (existing.loan_id !== loan.id || moneyCents(existing.amount) !== input.amount ||
           moneyCents(existing.late_fee_amount) !== input.lateFee) throw fail(409, 'Payment request ID was already used for different details');
       return { ...existing, replayed: true };
@@ -129,12 +133,15 @@ r.get('/finance', allowModule('finance'), h(async (req, res) => {
       COALESCE(bal.overdue_count,0) AS overdue_count
     FROM finance_loans f JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
     JOIN projects p ON p.id=u.project_id JOIN leads l ON l.id=b.lead_id
-    LEFT JOIN LATERAL (SELECT sum(amount) AS collected FROM finance_receipts WHERE loan_id=f.id) c ON true
+    LEFT JOIN LATERAL (SELECT sum(r.amount) AS collected FROM finance_receipts r
+      WHERE r.loan_id=f.id AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.receipt_id=r.id)) c ON true
     LEFT JOIN LATERAL (SELECT sum(GREATEST(0,fi.amount_due-COALESCE(a.paid,0)-COALESCE(w.waived,0))) AS pending,
       count(*) FILTER (WHERE fi.due_date < $2::date AND fi.amount_due-COALESCE(a.paid,0)-COALESCE(w.waived,0)>0)::int AS overdue_count
       FROM finance_installments fi
-      LEFT JOIN LATERAL (SELECT sum(principal_amount+interest_amount) AS paid FROM finance_allocations WHERE installment_id=fi.id) a ON true
-      LEFT JOIN LATERAL (SELECT sum(interest_amount) AS waived FROM finance_waiver_allocations WHERE installment_id=fi.id) w ON true
+      LEFT JOIN LATERAL (SELECT sum(a.principal_amount+a.interest_amount) AS paid FROM finance_allocations a
+        WHERE a.installment_id=fi.id AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.receipt_id=a.receipt_id)) a ON true
+      LEFT JOIN LATERAL (SELECT sum(w.interest_amount) AS waived FROM finance_waiver_allocations w
+        WHERE w.installment_id=fi.id AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.closure_id=w.closure_id)) w ON true
       WHERE fi.loan_id=f.id) bal ON true
     WHERE f.org_id=$1 ORDER BY f.created_at DESC`, [req.user.org,today()]);
   res.json({ loans, summary: {
@@ -158,8 +165,12 @@ async function detail(id, viewer) {
   if (canViewAll) publicLoan.applicant = decryptFinanceData(sensitive_data);
   const rows = await loadBalances({ many },id);
   const ledger = await many(`SELECT r.id,r.kind,r.amount,r.late_fee_amount,r.paid_on::text AS paid_on,r.mode,
-    r.reference,r.note,r.created_at,r.recorded_by,u.name AS recorded_by_name
+    r.reference,r.note,r.created_at,r.recorded_by,u.name AS recorded_by_name,
+    rv.id AS reversal_id,rv.reason AS reversal_reason,rv.reversed_at,rv.reversed_by,
+    ru.name AS reversed_by_name,rv.closure_id AS reversed_closure_id
     FROM finance_receipts r LEFT JOIN users u ON u.id=r.recorded_by
+    LEFT JOIN finance_receipt_reversals rv ON rv.receipt_id=r.id
+    LEFT JOIN users ru ON ru.id=rv.reversed_by
     WHERE r.loan_id=$1 ORDER BY r.paid_on DESC,r.created_at DESC,r.id DESC`, [id]);
   const allocations = await many(`SELECT a.receipt_id,a.installment_id,a.principal_amount,a.interest_amount,fi.installment_no
     FROM finance_allocations a JOIN finance_receipts r ON r.id=a.receipt_id
@@ -170,7 +181,8 @@ async function detail(id, viewer) {
   for (const allocation of allocations) {
     receiptsById.get(allocation.receipt_id).allocations ??= [];
     receiptsById.get(allocation.receipt_id).allocations.push(allocation);
-    if (!lastByInstallment.has(allocation.installment_id)) lastByInstallment.set(allocation.installment_id,receiptsById.get(allocation.receipt_id));
+    if (!receiptsById.get(allocation.receipt_id).reversal_id && !lastByInstallment.has(allocation.installment_id))
+      lastByInstallment.set(allocation.installment_id,receiptsById.get(allocation.receipt_id));
   }
   const installments = installmentBalances(rows).map(row => {
     const remaining = row.principal_left + row.interest_left;
@@ -183,12 +195,17 @@ async function detail(id, viewer) {
       payment_id:latest?.id || null,late_fee:latest?.late_fee_amount || 0,
       paid_on:latest?.paid_on || null,mode:latest?.mode || null,reference:latest?.reference || null,status };
   });
-  const closure = await one(`SELECT c.*,c.closed_on::text AS closed_on,u.name AS closed_by_name
-    FROM finance_loan_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.loan_id=$1`, [id]);
+  const closureHistory = await many(`SELECT c.*,c.closed_on::text AS closed_on,u.name AS closed_by_name,
+    rv.id AS reversal_id,rv.reason AS reversal_reason,rv.reversed_at,ru.name AS reversed_by_name
+    FROM finance_loan_closures c LEFT JOIN users u ON u.id=c.closed_by
+    LEFT JOIN finance_receipt_reversals rv ON rv.closure_id=c.id
+    LEFT JOIN users ru ON ru.id=rv.reversed_by
+    WHERE c.loan_id=$1 ORDER BY c.created_at DESC,c.id DESC`, [id]);
+  const closure = closureHistory.find(row => !row.reversal_id) || null;
   const documents = (await many(`SELECT id,payment_id,receipt_id,category,title,file_name,mime_type,size_bytes,created_at
     FROM finance_documents WHERE org_id=$1 AND loan_id=$2 ORDER BY created_at DESC`, [viewer.org,id]))
     .map(row => signedDocument(row,viewer.org));
-  return { ...publicLoan,installments,ledger,closure,documents,
+  return { ...publicLoan,installments,ledger,closure,closure_history:closureHistory,documents,
     outstanding:installments.reduce((sum,row) => sum + row.remaining_amount,0) };
 }
 
@@ -312,6 +329,41 @@ r.post('/finance/installments/:id/pay', allow('admin'), h(async (req,res) => {
   res.status(result.replayed ? 200 : 201).json(result);
 }));
 
+r.post('/finance/loans/:id/receipts/:receiptId/reverse', allow('admin'), h(async (req,res) => {
+  uuid(req.params.id, 'Loan ID');uuid(req.params.receiptId, 'Receipt ID');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => key !== 'reason')) throw fail(400, 'Unsupported reversal field');
+  const reason = text(body.reason, 'Reversal reason', { optional:false,max:1000 });
+  const result = await tx(async t => {
+    const loan = await t.one(`SELECT f.id,f.org_id,f.customer_id,f.status,u.unit_no
+      FROM finance_loans f JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
+      WHERE f.id=$1 AND f.org_id=$2 FOR UPDATE OF f`,[req.params.id,req.user.org]);
+    if (!loan) throw fail(404, 'Finance record not found');
+    const latest = await t.one(`SELECT r.id,r.amount,r.late_fee_amount,r.request_id
+      FROM finance_receipts r WHERE r.loan_id=$1 AND r.org_id=$2
+        AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.receipt_id=r.id)
+      ORDER BY r.created_at DESC,r.id DESC LIMIT 1`,[loan.id,loan.org_id]);
+    if (!latest) throw fail(409, 'No active payment remains to reverse');
+    if (latest.id !== req.params.receiptId) throw fail(409, 'Reverse the newest active receipt first');
+    const closure = await t.one(`SELECT c.id,c.final_receipt_id FROM finance_loan_closures c
+      WHERE c.loan_id=$1 AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.closure_id=c.id)
+      ORDER BY c.created_at DESC,c.id DESC LIMIT 1`,[loan.id]);
+    if (loan.status === 'closed' && (!closure || closure.final_receipt_id !== latest.id))
+      throw fail(409, 'A closed loan can only reopen by reversing its final receipt');
+    const reversal = await t.one(`INSERT INTO finance_receipt_reversals
+      (org_id,loan_id,receipt_id,closure_id,amount,late_fee_amount,reason,reversed_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+      RETURNING id,receipt_id,closure_id,amount,late_fee_amount,reason,reversed_at`,
+    [loan.org_id,loan.id,latest.id,closure?.final_receipt_id === latest.id ? closure.id : null,
+      latest.amount,latest.late_fee_amount,reason,req.user.id]);
+    if (reversal.closure_id) await t.q(`UPDATE finance_loans SET status='active' WHERE id=$1`,[loan.id]);
+    return { ...reversal,customer_id:loan.customer_id,unit_no:loan.unit_no };
+  });
+  await notify(req.user.org,result.customer_id,'payment',
+    `Finance receipt for ${result.unit_no} was reversed. Your EMI balance and schedule have been updated.`, '/finance-portal');
+  res.status(201).json(result);
+}));
+
 r.post('/finance/loans/:id/close', allow('admin'), h(async (req,res) => {
   uuid(req.params.id, 'Loan ID');
   const b = req.body || {};
@@ -365,12 +417,12 @@ r.post('/finance/loans/:id/close', allow('admin'), h(async (req,res) => {
     const closure = await t.one(`INSERT INTO finance_loan_closures
       (loan_id,org_id,final_receipt_id,waived_interest,late_fee_due,waived_late_fee,reason,closed_on,closed_by)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      RETURNING loan_id,final_receipt_id,waived_interest,late_fee_due,waived_late_fee,reason,closed_on::text AS closed_on`,
+      RETURNING id,loan_id,final_receipt_id,waived_interest,late_fee_due,waived_late_fee,reason,closed_on::text AS closed_on`,
     [loan.id,loan.org_id,receipt?.id || null,fromCents(waiveInterest),fromCents(lateFeeDue),
       fromCents(waiveLateFee),reason,paidOn,req.user.id]);
     for (const waiver of waivers) await t.q(`INSERT INTO finance_waiver_allocations
-      (loan_id,installment_id,interest_amount) VALUES ($1,$2,$3)`,
-    [loan.id,waiver.installment_id,waiver.interest_amount]);
+      (loan_id,closure_id,installment_id,interest_amount) VALUES ($1,$2,$3,$4)`,
+    [loan.id,closure.id,waiver.installment_id,waiver.interest_amount]);
     await t.q(`UPDATE finance_loans SET status='closed' WHERE id=$1`, [loan.id]);
     return { ...closure,receipt,customer_id:loan.customer_id,unit_no:loan.unit_no };
   });
