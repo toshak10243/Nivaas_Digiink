@@ -34,6 +34,34 @@ test('builder admin reviews a home owner checklist and Finance loan', async ({ p
   await expect(page.getByText('Payment ledger', { exact: true })).toBeVisible();
 });
 
+test('admin enters payroll deductions and exports net pay', async ({ page }) => {
+  await signIn(page, 'Builder admin');
+  await openPage(page, 'hr', 'HR & Business', 'HR & Business');
+  await expect(page.getByRole('heading', { name: /Payroll preview/ })).toBeVisible();
+  const payrollRows = page.getByRole('row').filter({ has:page.getByRole('button',{ name:'Deductions' }) });
+  let payrollRow = payrollRows.first();
+  for (let index=0;index < await payrollRows.count();index++) {
+    const candidate = payrollRows.nth(index);
+    if (Number((await candidate.locator('td').nth(1).innerText()).replace(/[^\d.]/g,'')) > 100) {
+      payrollRow = candidate;break;
+    }
+  }
+  const before = await payrollRow.locator('td').nth(6).innerText();
+  await payrollRow.getByRole('button',{ name:'Deductions' }).click();
+  await page.locator('#deduction-pf').fill('100');
+  await page.getByRole('button',{ name:'Save deductions' }).click();
+  await expect(payrollRow.locator('td').nth(5)).toContainText('100');
+  await expect(payrollRow.locator('td').nth(6)).not.toHaveText(before);
+  await payrollRow.getByRole('button',{ name:'Deductions' }).click();
+  await expect(page.getByRole('heading',{ name:'Change history' })).toBeVisible();
+  await expect(page.getByText(/PF ₹100/)).toBeVisible();
+  await page.getByRole('button',{ name:'Cancel' }).click();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button',{ name:'Export payroll CSV' }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/^nivaas-payroll-\d{4}-\d{2}\.csv$/);
+});
+
 test('sales agent creates and finds a lead by its immutable number', async ({ page }) => {
   await signIn(page, 'Sales agent');
   await openPage(page, 'leads', 'Leads & AI Copilot', 'My leads');

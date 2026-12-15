@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { one, many, tx } from '../db.js';
 import { allow, allowModule, fail, h } from '../lib/auth.js';
 import { date, number, text, uuid } from '../lib/validate.js';
+import { calculatePayroll, PAYROLL_DEDUCTION_KEYS } from '../../../shared/payroll.js';
 
 const r = Router();
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -156,12 +157,56 @@ r.get('/hr/payroll', allow('admin'), h(async (req,res) => {
     count(a.id) FILTER (WHERE a.status='absent')::int AS absent_days,
     count(a.id) FILTER (WHERE a.status='half_day')::int AS half_days,
     count(a.id) FILTER (WHERE a.status='leave')::int AS leave_days,
+    count(a.id) FILTER (WHERE a.status='leave' AND lr.leave_type='unpaid')::int AS unpaid_leave_days,
     count(a.id)::int AS recorded_days
     FROM users u LEFT JOIN hr_attendance a ON a.user_id=u.id AND a.org_id=u.org_id
       AND a.day >= $2::date AND a.day < ($2::date + interval '1 month')
+    LEFT JOIN hr_leave_requests lr ON lr.id=a.leave_request_id
     WHERE u.org_id=$1 AND u.role<>'customer' AND u.joining_date < ($2::date + interval '1 month')
     GROUP BY u.id ORDER BY u.name`,[req.user.org,`${month}-01`]);
-  res.json({ month,salary_basis:'current_at_export',rows });
+  const deductions = await many(`SELECT DISTINCT ON (user_id) user_id,id,pf,esi,professional_tax,tds,other,note,
+    changed_by_name,created_at FROM hr_payroll_deductions
+    WHERE org_id=$1 AND month=$2::date ORDER BY user_id,created_at DESC,id DESC`,[req.user.org,`${month}-01`]);
+  const byUser = new Map(deductions.map(item => [item.user_id,item]));
+  res.json({ month,salary_basis:'current_at_export',policy:'calendar_days_paid_leave_manual_statutory',
+    rows:rows.map(row => calculatePayroll({ ...row,
+      ...Object.fromEntries(PAYROLL_DEDUCTION_KEYS.map(key => [`${key}_deduction`,byUser.get(row.id)?.[key] || 0])),
+      deduction_revision_id:byUser.get(row.id)?.id || null,
+      deduction_note:byUser.get(row.id)?.note || null },month)) });
+}));
+
+r.get('/hr/payroll/:month/:id/deductions', allow('admin'), h(async (req,res) => {
+  const month = monthOf(req.params.month);uuid(req.params.id,'Staff ID');
+  const staff = await one(`SELECT id FROM users WHERE org_id=$1 AND id=$2 AND role<>'customer'`,
+    [req.user.org,req.params.id]);
+  if (!staff) throw fail(404,'Staff member not found');
+  res.json(await many(`SELECT id,pf,esi,professional_tax,tds,other,note,changed_by_name,created_at
+    FROM hr_payroll_deductions WHERE org_id=$1 AND user_id=$2 AND month=$3::date
+    ORDER BY created_at DESC,id DESC`,[req.user.org,staff.id,`${month}-01`]));
+}));
+
+r.post('/hr/payroll/:month/:id/deductions', allow('admin'), h(async (req,res) => {
+  const month = monthOf(req.params.month);uuid(req.params.id,'Staff ID');
+  if (month > today().slice(0,7)) throw fail(400,'Payroll month cannot be in the future');
+  const body = req.body || {};
+  if (Object.keys(body).some(key => ![...PAYROLL_DEDUCTION_KEYS,'note'].includes(key)))
+    throw fail(400,'Unsupported payroll deduction field');
+  const values = PAYROLL_DEDUCTION_KEYS.map(key => {
+    const value = number(body[key],key.replaceAll('_',' '),{ min:0,max:100_000_000,optional:false });
+    if (Math.abs(Math.round(value * 100) - value * 100) > 0.000001) throw fail(400,'Deductions must use at most two decimal places');
+    return value;
+  });
+  const note = text(body.note,'Deduction note',{ max:1000 });
+  if (values[4] > 0 && !note) throw fail(400,'Explain other deductions in the note');
+  const staff = await one(`SELECT id FROM users WHERE org_id=$1 AND id=$2 AND role<>'customer'`,
+    [req.user.org,req.params.id]);
+  if (!staff) throw fail(404,'Staff member not found');
+  const saved = await one(`INSERT INTO hr_payroll_deductions
+    (org_id,user_id,month,pf,esi,professional_tax,tds,other,note,changed_by,changed_by_name)
+    VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11)
+    RETURNING id,pf,esi,professional_tax,tds,other,note,changed_by_name,created_at`,
+    [req.user.org,staff.id,`${month}-01`,...values,note || null,req.user.id,req.user.name]);
+  res.status(201).json(saved);
 }));
 
 r.patch('/hr/staff/:id', allow('admin'), h(async (req, res) => {

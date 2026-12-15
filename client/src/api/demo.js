@@ -1,6 +1,7 @@
 // Demo mode: an in-memory copy of the server, answering the same paths with the same shapes.
 // Used by `npm run dev:demo` / `build:demo`. Business rules mirror server/src/routes/*.
 import { buildSeed } from '../../../shared/seed-data.js';
+import { calculatePayroll, PAYROLL_DEDUCTION_KEYS } from '../../../shared/payroll.js';
 import { costSheet, scheduleFor, inr } from '../lib/pricing.js';
 import { SAMPLE } from '../demo/media.js';
 
@@ -30,6 +31,7 @@ const teamMemberHistory = [];
 const hrAttendance = [];
 const hrAppraisals = [];
 const hrLeaveRequests = [];
+const hrPayrollDeductions = [];
 const hrToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const financePlans = [], financeLoans = [], financeInstallments = [], financeReceipts = [], financeAllocations = [], financeWaivers = [], financeClosures = [], financeReversals = [], financeDocuments = [];
 const U = id => users.find(u => u.id === id);
@@ -435,13 +437,30 @@ on('POST', '/api/hr/leave-requests/:id/decision', (p,b) => {
 });
 on('GET', '/api/hr/payroll', q => { need('admin');const month=q.month || hrToday().slice(0,7);
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month > hrToday().slice(0,7)) throw err(400,'Invalid payroll month');
-  return clone({ month,salary_basis:'current_at_export',rows:users.filter(user => user.role !== 'customer' && (user.joining_date || user.created_at.slice(0,10)) < `${month}-32`)
+  return clone({ month,salary_basis:'current_at_export',policy:'calendar_days_paid_leave_manual_statutory',rows:users.filter(user => user.role !== 'customer' && (user.joining_date || user.created_at.slice(0,10)) < `${month}-32`)
     .map(user => { const records = hrAttendance.filter(row => row.user_id === user.id && row.day.startsWith(month));
       const count = status => records.filter(row => row.status === status).length;
-      return { id:user.id,name:user.name,role:user.role,department:user.profile?.department || null,
+      const latest = hrPayrollDeductions.filter(row => row.user_id === user.id && row.month === month).at(-1);
+      return calculatePayroll({ id:user.id,name:user.name,role:user.role,department:user.profile?.department || null,
         joining_date:user.joining_date || user.created_at.slice(0,10),active:user.active,
         current_monthly_salary:user.profile?.salary || 0,present_days:count('present'),absent_days:count('absent'),
-        half_days:count('half_day'),leave_days:count('leave'),recorded_days:records.length }; }).sort((a,b) => a.name.localeCompare(b.name)) }); });
+        half_days:count('half_day'),leave_days:count('leave'),
+        unpaid_leave_days:records.filter(row => row.status === 'leave' && hrLeaveRequests.find(request => request.id === row.leave_request_id)?.leave_type === 'unpaid').length,
+        recorded_days:records.length,...Object.fromEntries(PAYROLL_DEDUCTION_KEYS.map(key => [`${key}_deduction`,latest?.[key] || 0])),
+        deduction_revision_id:latest?.id || null,deduction_note:latest?.note || null },month); }).sort((a,b) => a.name.localeCompare(b.name)) }); });
+on('GET','/api/hr/payroll/:month/:id/deductions',(p) => { need('admin');const user=U(p.id);
+  if (!user || user.role === 'customer') throw err(404,'Staff member not found');
+  return clone(hrPayrollDeductions.filter(row => row.user_id === user.id && row.month === p.month).reverse()); });
+on('POST','/api/hr/payroll/:month/:id/deductions',(p,b) => { need('admin');const user=U(p.id);
+  if (!user || user.role === 'customer') throw err(404,'Staff member not found');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(p.month) || p.month > hrToday().slice(0,7)) throw err(400,'Invalid payroll month');
+  if (Object.keys(b).some(key => ![...PAYROLL_DEDUCTION_KEYS,'note'].includes(key))) throw err(400,'Unsupported payroll deduction field');
+  const amounts=Object.fromEntries(PAYROLL_DEDUCTION_KEYS.map(key => { const value=Number(b[key]);
+    if (b[key] === undefined || !Number.isFinite(value) || value < 0 || Math.abs(Math.round(value*100)-value*100)>0.000001) throw err(400,'Enter valid deduction amounts');
+    return [key,value]; }));
+  if (amounts.other > 0 && !b.note?.trim()) throw err(400,'Explain other deductions in the note');
+  const row={ id:nid('payroll-deduction'),user_id:user.id,month:p.month,...amounts,note:b.note?.trim() || null,changed_by_name:me.name,created_at:now() };
+  hrPayrollDeductions.push(row);return clone(row); });
 on('PATCH', '/api/hr/staff/:id', (p, b) => {
   need('admin'); const user = U(p.id); if (!user || user.role === 'customer') throw err(404, 'Staff member not found');
   if (b.joining_date) user.joining_date = b.joining_date;
