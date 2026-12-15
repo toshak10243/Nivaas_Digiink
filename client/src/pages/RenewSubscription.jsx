@@ -18,20 +18,35 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
     let current = true;
     setPlans([]);
     setPlanError('');
-    api.get('/api/billing/plans').then(({ plans: available }) => {
-      if (!current) return;
-      setPlans(available);
-      setSelectedPlan(previous => available.some(plan => plan.id === previous) ? previous :
-        (available.find(plan => plan.popular) || available[0])?.id || '');
-      if (!available.length) setPlanError('No paid plans are available.');
-    }).catch(error => { if (current) setPlanError(error.message); });
-    return () => { current = false; };
+    api
+      .get('/api/billing/plans')
+      .then(({ plans: available }) => {
+        if (!current) return;
+        setPlans(available);
+        setSelectedPlan((previous) =>
+          available.some((plan) => plan.id === previous)
+            ? previous
+            : (available.find((plan) => plan.popular) || available[0])?.id || '',
+        );
+        if (!available.length) setPlanError('No paid plans are available.');
+      })
+      .catch((error) => {
+        if (current) setPlanError(error.message);
+      });
+    return () => {
+      current = false;
+    };
   }, [isOpen]);
-  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+  useEffect(
+    () => () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    },
+    [previewUrl],
+  );
 
   if (!isOpen) return null;
 
-  const currentPlan = plans.find(p => p.id === selectedPlan);
+  const currentPlan = plans.find((p) => p.id === selectedPlan);
   const pending = billing?.pending_payment;
   const methods = billing?.payment_methods;
 
@@ -95,7 +110,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
     <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 9999 }}>
       <div
         className="modal-box renew-modal"
-        onClick={e => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
         style={{
           maxWidth: 820,
           width: '94%',
@@ -108,14 +123,40 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
           padding: '24px 28px',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            marginBottom: 16,
+          }}
+        >
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <span style={{ background: '#38bdf8', color: '#0f172a', fontSize: 11, fontWeight: 800, padding: '2px 8px', borderRadius: 4, textTransform: 'uppercase' }}>
+              <span
+                style={{
+                  background: '#38bdf8',
+                  color: '#0f172a',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  textTransform: 'uppercase',
+                }}
+              >
                 Subscription Plans
               </span>
               {billing?.is_expired && (
-                <span style={{ background: '#ef4444', color: '#fff', fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 4 }}>
+                <span
+                  style={{
+                    background: '#ef4444',
+                    color: '#fff',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: 4,
+                  }}
+                >
                   Plan Expired
                 </span>
               )}
@@ -124,40 +165,85 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
               Choose Your Nivaas Builder Plan
             </h2>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: 13 }}>
-              Full AI Real Estate Suite · Dedicated Database · WhatsApp Automation · Zero Hidden Charges
+              Full AI Real Estate Suite · Dedicated Database · WhatsApp Automation · Zero Hidden
+              Charges
             </p>
           </div>
-          <button className="iconbtn" onClick={onClose} aria-label="Close modal" style={{ color: '#94a3b8' }}>
+          <button
+            className="iconbtn"
+            onClick={onClose}
+            aria-label="Close modal"
+            style={{ color: '#94a3b8' }}
+          >
             <Icon name="x" />
           </button>
         </div>
 
         {pending && (
-          <div style={{ background: 'rgba(234, 179, 8, 0.12)', border: '1px solid #eab308', borderRadius: 10, padding: '14px 18px', marginBottom: 20 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#facc15', fontWeight: 700, fontSize: 14 }}>
+          <div
+            style={{
+              background: 'rgba(234, 179, 8, 0.12)',
+              border: '1px solid #eab308',
+              borderRadius: 10,
+              padding: '14px 18px',
+              marginBottom: 20,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                color: '#facc15',
+                fontWeight: 700,
+                fontSize: 14,
+              }}
+            >
               <Icon name="clock" /> Payment Verification In Progress
             </div>
             <p style={{ margin: '4px 0 0', color: '#fef08a', fontSize: 12.5, lineHeight: 1.5 }}>
-              Your receipt is under review. {billing?.is_expired ? 'Editing will resume once payment is approved.' : 'You can keep using your workspace until the current subscription expires.'}
+              Your receipt is under review.{' '}
+              {billing?.is_expired
+                ? 'Editing will resume once payment is approved.'
+                : 'You can keep using your workspace until the current subscription expires.'}
             </p>
-            {pending.receipt_url && <button type="button" className="btn" onClick={async () => {
-              try {
-                const file = await api.getBlob(pending.receipt_url);
-                const url = URL.createObjectURL(file);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = 'payment-receipt.' + (file.type === 'application/pdf' ? 'pdf' : file.type.split('/')[1] || 'png');
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-              } catch (error) { say?.(error.message); }
-            }}>Download receipt</button>}
+            {pending.receipt_url && (
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  try {
+                    const file = await api.getBlob(pending.receipt_url);
+                    const url = URL.createObjectURL(file);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download =
+                      'payment-receipt.' +
+                      (file.type === 'application/pdf' ? 'pdf' : file.type.split('/')[1] || 'png');
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  } catch (error) {
+                    say?.(error.message);
+                  }
+                }}
+              >
+                Download receipt
+              </button>
+            )}
           </div>
         )}
 
         {planError && <p role="alert">{planError}</p>}
         {billing?.is_lifetime && <p>This workspace has lifetime access.</p>}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 24 }}>
-          {plans.map(p => {
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+            gap: 12,
+            marginBottom: 24,
+          }}
+        >
+          {plans.map((p) => {
             const isSelected = selectedPlan === p.id;
             return (
               <div
@@ -176,16 +262,47 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                 }}
               >
                 {p.popular && (
-                  <span style={{ position: 'absolute', top: -10, right: 12, background: '#2563eb', color: '#fff', fontSize: 10, fontWeight: 800, padding: '2px 8px', borderRadius: 9999 }}>
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: -10,
+                      right: 12,
+                      background: '#2563eb',
+                      color: '#fff',
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '2px 8px',
+                      borderRadius: 9999,
+                    }}
+                  >
                     MOST POPULAR
                   </span>
                 )}
                 {p.lifetime && (
-                  <span style={{ position: 'absolute', top: -10, right: 12, background: '#10b981', color: '#fff', fontSize: 10, fontWeight: 800, padding: '2px 8px', borderRadius: 9999 }}>
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: -10,
+                      right: 12,
+                      background: '#10b981',
+                      color: '#fff',
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '2px 8px',
+                      borderRadius: 9999,
+                    }}
+                  >
                     VIP DEAL
                   </span>
                 )}
-                <div style={{ fontWeight: 700, fontSize: 14, color: isSelected ? '#38bdf8' : '#e2e8f0', marginBottom: 6 }}>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: 14,
+                    color: isSelected ? '#38bdf8' : '#e2e8f0',
+                    marginBottom: 6,
+                  }}
+                >
                   {p.name}
                 </div>
                 <div style={{ fontSize: 22, fontWeight: 800, color: '#fff', marginBottom: 4 }}>
@@ -196,9 +313,20 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     {p.discountNote}
                   </div>
                 )}
-                <ul style={{ margin: '8px 0 0', paddingLeft: 14, fontSize: 11.5, color: '#94a3b8', lineHeight: 1.4, flex: 1 }}>
+                <ul
+                  style={{
+                    margin: '8px 0 0',
+                    paddingLeft: 14,
+                    fontSize: 11.5,
+                    color: '#94a3b8',
+                    lineHeight: 1.4,
+                    flex: 1,
+                  }}
+                >
                   {p.features?.slice(0, 3).map((feat, idx) => (
-                    <li key={idx} style={{ marginBottom: 3 }}>{feat}</li>
+                    <li key={idx} style={{ marginBottom: 3 }}>
+                      {feat}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -207,80 +335,211 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
         </div>
 
         {/* Payment & Screenshot Submission Section */}
-        <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12, padding: 20 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 24, alignItems: 'start' }}>
-            
+        <div
+          style={{
+            background: '#1e293b',
+            border: '1px solid #334155',
+            borderRadius: 12,
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+              gap: 24,
+              alignItems: 'start',
+            }}
+          >
             {/* Left Column: Bank & UPI Info */}
-            {methods && currentPlan && !pending && !billing?.is_lifetime ? <div>
-              <h3 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 700, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Icon name="receipt" /> Step 1: Pay ₹{(currentPlan?.price || 0).toLocaleString('en-IN')} via UPI or NEFT
-              </h3>
+            {methods && currentPlan && !pending && !billing?.is_lifetime ? (
+              <div>
+                <h3
+                  style={{
+                    margin: '0 0 12px',
+                    fontSize: 15,
+                    fontWeight: 700,
+                    color: '#38bdf8',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Icon name="receipt" /> Step 1: Pay ₹
+                  {(currentPlan?.price || 0).toLocaleString('en-IN')} via UPI or NEFT
+                </h3>
 
-              <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 14, marginBottom: 14 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: 6 }}>
-                  Official UPI ID (Instant)
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <code style={{ fontSize: 15, fontWeight: 700, color: '#38bdf8' }}>
-                    {methods.upi.upiId}
-                  </code>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    style={{ fontSize: 11, padding: '3px 8px' }}
-                    onClick={() => copyToClipboard(methods.upi.upiId, 'upi')}
+                <div
+                  style={{
+                    background: '#0f172a',
+                    border: '1px solid #334155',
+                    borderRadius: 8,
+                    padding: 14,
+                    marginBottom: 14,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: '#94a3b8',
+                      textTransform: 'uppercase',
+                      marginBottom: 6,
+                    }}
                   >
-                    {copiedKey === 'upi' ? '✓ Copied' : 'Copy UPI'}
-                  </button>
+                    Official UPI ID (Instant)
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <code style={{ fontSize: 15, fontWeight: 700, color: '#38bdf8' }}>
+                      {methods.upi.upiId}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      style={{ fontSize: 11, padding: '3px 8px' }}
+                      onClick={() => copyToClipboard(methods.upi.upiId, 'upi')}
+                    >
+                      {copiedKey === 'upi' ? '✓ Copied' : 'Copy UPI'}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
+                    Scan on PhonePe / Google Pay / Paytm / BHIM
+                  </div>
                 </div>
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
-                  Scan on PhonePe / Google Pay / Paytm / BHIM
-                </div>
-              </div>
 
-              <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, padding: 14 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: 6 }}>
-                  Bank Current Account (NEFT / RTGS / IMPS)
-                </div>
-                <div style={{ fontSize: 12.5, lineHeight: 1.6, color: '#cbd5e1' }}>
-                  <div><b>Beneficiary:</b> {methods.bank.accountName}</div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span><b>A/C No:</b> <code style={{ color: '#fff' }}>{methods.bank.accountNumber}</code></span>
-                    <button type="button" className="btn sm ghost" style={{ fontSize: 11, padding: '2px 6px' }} onClick={() => copyToClipboard(methods.bank.accountNumber, 'ac')}>
-                      {copiedKey === 'ac' ? '✓ Copied' : 'Copy'}
-                    </button>
+                <div
+                  style={{
+                    background: '#0f172a',
+                    border: '1px solid #334155',
+                    borderRadius: 8,
+                    padding: 14,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: '#94a3b8',
+                      textTransform: 'uppercase',
+                      marginBottom: 6,
+                    }}
+                  >
+                    Bank Current Account (NEFT / RTGS / IMPS)
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span><b>IFSC:</b> <code style={{ color: '#fff' }}>{methods.bank.ifscCode}</code></span>
-                    <button type="button" className="btn sm ghost" style={{ fontSize: 11, padding: '2px 6px' }} onClick={() => copyToClipboard(methods.bank.ifscCode, 'ifsc')}>
-                      {copiedKey === 'ifsc' ? '✓ Copied' : 'Copy'}
-                    </button>
+                  <div style={{ fontSize: 12.5, lineHeight: 1.6, color: '#cbd5e1' }}>
+                    <div>
+                      <b>Beneficiary:</b> {methods.bank.accountName}
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span>
+                        <b>A/C No:</b>{' '}
+                        <code style={{ color: '#fff' }}>{methods.bank.accountNumber}</code>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        style={{ fontSize: 11, padding: '2px 6px' }}
+                        onClick={() => copyToClipboard(methods.bank.accountNumber, 'ac')}
+                      >
+                        {copiedKey === 'ac' ? '✓ Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span>
+                        <b>IFSC:</b> <code style={{ color: '#fff' }}>{methods.bank.ifscCode}</code>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        style={{ fontSize: 11, padding: '2px 6px' }}
+                        onClick={() => copyToClipboard(methods.bank.ifscCode, 'ifsc')}
+                      >
+                        {copiedKey === 'ifsc' ? '✓ Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <div>
+                      <b>Bank:</b> {methods.bank.bankName}
+                    </div>
                   </div>
-                  <div><b>Bank:</b> {methods.bank.bankName}</div>
                 </div>
               </div>
-            </div> : <div role="status" style={{ border: '1px solid #f59e0b', borderRadius: 8, padding: 16, color: '#fcd34d', lineHeight: 1.5 }}>
-              {pending ? 'Wait for the current review before sending another receipt.' : billing?.is_lifetime
-                ? 'No renewal payment is due.' : !methods
-                  ? 'Contact support before paying. The payment destinations have not been verified.'
-                  : 'Select an available plan to see payment instructions.'}
-            </div>}
+            ) : (
+              <div
+                role="status"
+                style={{
+                  border: '1px solid #f59e0b',
+                  borderRadius: 8,
+                  padding: 16,
+                  color: '#fcd34d',
+                  lineHeight: 1.5,
+                }}
+              >
+                {pending
+                  ? 'Wait for the current review before sending another receipt.'
+                  : billing?.is_lifetime
+                    ? 'No renewal payment is due.'
+                    : !methods
+                      ? 'Contact support before paying. The payment destinations have not been verified.'
+                      : 'Select an available plan to see payment instructions.'}
+              </div>
+            )}
 
             {/* Right Column: Upload Proof Form */}
             <form onSubmit={handleSubmit}>
-              <h3 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 700, color: '#10b981', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <h3
+                style={{
+                  margin: '0 0 12px',
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: '#10b981',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
                 <Icon name="checkCircle" /> Step 2: Submit UTR &amp; Payment Screenshot
               </h3>
 
               <div style={{ marginBottom: 12 }}>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 4 }}>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#cbd5e1',
+                    marginBottom: 4,
+                  }}
+                >
                   Payment Mode
                 </label>
                 <select
                   className="select"
-                  style={{ width: '100%', background: '#0f172a', borderColor: '#334155', color: '#fff' }}
+                  style={{
+                    width: '100%',
+                    background: '#0f172a',
+                    borderColor: '#334155',
+                    color: '#fff',
+                  }}
                   value={paymentMode}
-                  onChange={e => setPaymentMode(e.target.value)}
+                  onChange={(e) => setPaymentMode(e.target.value)}
                 >
                   <option value="upi">UPI (GPay / PhonePe / Paytm)</option>
                   <option value="neft">NEFT / RTGS Bank Transfer</option>
@@ -289,22 +548,44 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
               </div>
 
               <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 4 }}>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#cbd5e1',
+                    marginBottom: 4,
+                  }}
+                >
                   UTR / Reference / Transaction ID *
                 </label>
                 <input
                   type="text"
                   className="input"
-                  style={{ width: '100%', background: '#0f172a', borderColor: '#334155', color: '#fff', fontSize: 13 }}
+                  style={{
+                    width: '100%',
+                    background: '#0f172a',
+                    borderColor: '#334155',
+                    color: '#fff',
+                    fontSize: 13,
+                  }}
                   placeholder="e.g. 432198765432 or UPI Ref No"
                   value={utrNumber}
-                  onChange={e => setUtrNumber(e.target.value)}
+                  onChange={(e) => setUtrNumber(e.target.value)}
                   required
                 />
               </div>
 
               <div style={{ marginBottom: 16 }}>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 4 }}>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#cbd5e1',
+                    marginBottom: 4,
+                  }}
+                >
                   Attach Payment Screenshot / Receipt *
                 </label>
                 <input
@@ -328,17 +609,19 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
               <button
                 type="submit"
                 className="btn sun"
-                disabled={submitting || !methods || !currentPlan || !!pending || !!billing?.is_lifetime}
+                disabled={
+                  submitting || !methods || !currentPlan || !!pending || !!billing?.is_lifetime
+                }
                 style={{ width: '100%', padding: '12px 16px', fontSize: 14, fontWeight: 700 }}
               >
-                {submitting ? 'Submitting Proof…' : `Submit Proof for ₹${(currentPlan?.price || 0).toLocaleString('en-IN')}`}
+                {submitting
+                  ? 'Submitting Proof…'
+                  : `Submit Proof for ₹${(currentPlan?.price || 0).toLocaleString('en-IN')}`}
               </button>
             </form>
-
           </div>
         </div>
       </div>
     </div>
   );
 }
-

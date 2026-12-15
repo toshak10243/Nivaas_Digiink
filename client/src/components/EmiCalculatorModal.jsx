@@ -15,13 +15,15 @@ export default function EmiCalculatorModal({ initialPrice, unit, project, onClos
   const [sharePhone, setSharePhone] = useState('');
 
   // Calculate Loan Amount
-  const loanAmount = mode === 'property' 
-    ? Math.max(0, Math.round(propertyPrice * (1 - downPct / 100))) 
-    : Math.max(0, Number(directLoan || 0));
+  const loanAmount =
+    mode === 'property'
+      ? Math.max(0, Math.round(propertyPrice * (1 - downPct / 100)))
+      : Math.max(0, Number(directLoan || 0));
 
-  const downAmount = mode === 'property' 
-    ? Math.round(propertyPrice * (downPct / 100)) 
-    : Math.max(0, propertyPrice - loanAmount);
+  const downAmount =
+    mode === 'property'
+      ? Math.round(propertyPrice * (downPct / 100))
+      : Math.max(0, propertyPrice - loanAmount);
 
   // EMI calculation
   const monthlyEmi = useMemo(() => emi(loanAmount, rate, years), [loanAmount, rate, years]);
@@ -67,7 +69,9 @@ export default function EmiCalculatorModal({ initialPrice, unit, project, onClos
 
   // Construct WhatsApp Share Text
   const shareMessage = useMemo(() => {
-    const title = unit?.unit_no ? `Flat ${unit.unit_no}${project?.name ? ' at ' + project.name : ''}` : project?.name || 'Property';
+    const title = unit?.unit_no
+      ? `Flat ${unit.unit_no}${project?.name ? ' at ' + project.name : ''}`
+      : project?.name || 'Property';
     return `Namaste! Here is the Home Loan EMI estimate for *${title}*:
 
 • Property Value: ${inr(propertyPrice)}
@@ -81,12 +85,27 @@ export default function EmiCalculatorModal({ initialPrice, unit, project, onClos
 • Total Payable: ${inr(totalPayment)}
 ----------------------------------------
 _Estimate only. Final loan terms subject to bank approval._`;
-  }, [unit, project, propertyPrice, downPct, downAmount, loanAmount, rate, years, totalMonths, monthlyEmi, totalInterest, totalPayment]);
+  }, [
+    unit,
+    project,
+    propertyPrice,
+    downPct,
+    downAmount,
+    loanAmount,
+    rate,
+    years,
+    totalMonths,
+    monthlyEmi,
+    totalInterest,
+    totalPayment,
+  ]);
 
-  const sendWhatsApp = phoneNum => {
-    const clean = String(phoneNum || '').replace(/\D/g, '').replace(/^0+/, '');
+  const sendWhatsApp = (phoneNum) => {
+    const clean = String(phoneNum || '')
+      .replace(/\D/g, '')
+      .replace(/^0+/, '');
     const fullPhone = clean.length === 10 ? '91' + clean : clean;
-    const url = fullPhone 
+    const url = fullPhone
       ? `https://wa.me/${fullPhone}?text=${encodeURIComponent(shareMessage)}`
       : `https://api.whatsapp.com/send?text=${encodeURIComponent(shareMessage)}`;
     window.open(url, '_blank');
@@ -116,20 +135,33 @@ _Estimate only. Final loan terms subject to bank approval._`;
 
   return (
     <Modal
-      title={unit?.unit_no ? `Home Loan EMI · Flat ${unit.unit_no}` : "Home Loan EMI Calculator"}
+      title={unit?.unit_no ? `Home Loan EMI · Flat ${unit.unit_no}` : 'Home Loan EMI Calculator'}
       wide
       onClose={onClose}
       footer={
-        <div style={{ display: 'flex', gap: 8, width: '100%', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            width: '100%',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+          }}
+        >
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <button className="btn" type="button" onClick={copyEstimate}>
-              <Icon name="copy" />Copy Quote
+              <Icon name="copy" />
+              Copy Quote
             </button>
             <button className="btn wa-btn" type="button" onClick={() => sendWhatsApp(sharePhone)}>
-              <Icon name="wa" />Share on WhatsApp
+              <Icon name="wa" />
+              Share on WhatsApp
             </button>
           </div>
-          <button className="btn ghost" type="button" onClick={onClose}>Close</button>
+          <button className="btn ghost" type="button" onClick={onClose}>
+            Close
+          </button>
         </div>
       }
     >
@@ -153,7 +185,11 @@ _Estimate only. Final loan terms subject to bank approval._`;
           </div>
 
           {/* Visual Ratio Bar */}
-          <div className="emibar" role="img" aria-label={`Principal ${Math.round(principalPct)}%, Interest ${Math.round(100 - principalPct)}%`}>
+          <div
+            className="emibar"
+            role="img"
+            aria-label={`Principal ${Math.round(principalPct)}%, Interest ${Math.round(100 - principalPct)}%`}
+          >
             <i style={{ width: `${principalPct}%` }} />
           </div>
 
@@ -172,7 +208,9 @@ _Estimate only. Final loan terms subject to bank approval._`;
             </div>
             <div className="emistat">
               <span>Tenure / Months</span>
-              <b className="num">{years} Y / {totalMonths} M</b>
+              <b className="num">
+                {years} Y / {totalMonths} M
+              </b>
             </div>
           </div>
         </div>
@@ -180,7 +218,11 @@ _Estimate only. Final loan terms subject to bank approval._`;
         {/* Mode Selector */}
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <div className="seg" role="group" aria-label="Calculation Mode">
-            <button type="button" aria-pressed={mode === 'property'} onClick={() => setMode('property')}>
+            <button
+              type="button"
+              aria-pressed={mode === 'property'}
+              onClick={() => setMode('property')}
+            >
               By Property Value
             </button>
             <button type="button" aria-pressed={mode === 'loan'} onClick={() => setMode('loan')}>
@@ -201,7 +243,7 @@ _Estimate only. Final loan terms subject to bank approval._`;
                     step="50000"
                     className="input"
                     value={propertyPrice}
-                    onChange={e => setPropertyPrice(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => setPropertyPrice(Math.max(0, Number(e.target.value)))}
                   />
                   <div className="preset-chips">
                     {PRESET_PRICES.map(([val, label]) => (
@@ -219,7 +261,10 @@ _Estimate only. Final loan terms subject to bank approval._`;
 
                 <label className="slider">
                   <span>
-                    Down payment: <b>{downPct}% ({inr(downAmount)})</b>
+                    Down payment:{' '}
+                    <b>
+                      {downPct}% ({inr(downAmount)})
+                    </b>
                   </span>
                   <input
                     type="range"
@@ -227,10 +272,10 @@ _Estimate only. Final loan terms subject to bank approval._`;
                     max="60"
                     step="5"
                     value={downPct}
-                    onChange={e => setDownPct(Number(e.target.value))}
+                    onChange={(e) => setDownPct(Number(e.target.value))}
                   />
                   <div className="preset-chips">
-                    {PRESET_DOWNS.map(pct => (
+                    {PRESET_DOWNS.map((pct) => (
                       <button
                         key={pct}
                         type="button"
@@ -251,7 +296,7 @@ _Estimate only. Final loan terms subject to bank approval._`;
                   step="50000"
                   className="input"
                   value={directLoan}
-                  onChange={e => setDirectLoan(Math.max(0, Number(e.target.value)))}
+                  onChange={(e) => setDirectLoan(Math.max(0, Number(e.target.value)))}
                 />
               </Field>
             )}
@@ -268,10 +313,10 @@ _Estimate only. Final loan terms subject to bank approval._`;
                     max="14"
                     step="0.05"
                     value={rate}
-                    onChange={e => setRate(Number(e.target.value))}
+                    onChange={(e) => setRate(Number(e.target.value))}
                   />
                   <div className="preset-chips">
-                    {PRESET_RATES.map(r => (
+                    {PRESET_RATES.map((r) => (
                       <button
                         key={r}
                         type="button"
@@ -288,7 +333,10 @@ _Estimate only. Final loan terms subject to bank approval._`;
               <div>
                 <label className="slider">
                   <span>
-                    Loan tenure: <b>{years} years ({totalMonths} months)</b>
+                    Loan tenure:{' '}
+                    <b>
+                      {years} years ({totalMonths} months)
+                    </b>
                   </span>
                   <input
                     type="range"
@@ -296,10 +344,10 @@ _Estimate only. Final loan terms subject to bank approval._`;
                     max="30"
                     step="1"
                     value={years}
-                    onChange={e => setYears(Number(e.target.value))}
+                    onChange={(e) => setYears(Number(e.target.value))}
                   />
                   <div className="preset-chips">
-                    {PRESET_YEARS.map(y => (
+                    {PRESET_YEARS.map((y) => (
                       <button
                         key={y}
                         type="button"
@@ -320,12 +368,18 @@ _Estimate only. Final loan terms subject to bank approval._`;
         <div className="card" style={{ boxShadow: 'none' }}>
           <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <b><Icon name="wa" style={{ width: 16, height: 16, verticalAlign: -2, color: '#25D366' }} /> Send Loan Quote to Client</b>
+              <b>
+                <Icon
+                  name="wa"
+                  style={{ width: 16, height: 16, verticalAlign: -2, color: '#25D366' }}
+                />{' '}
+                Send Loan Quote to Client
+              </b>
               <button
                 type="button"
                 className="linkbtn"
                 style={{ fontSize: 13 }}
-                onClick={() => setShowAmort(prev => !prev)}
+                onClick={() => setShowAmort((prev) => !prev)}
               >
                 {showAmort ? 'Hide Amortization Schedule ▲' : 'View Year-wise Schedule ▼'}
               </button>
@@ -337,7 +391,7 @@ _Estimate only. Final loan terms subject to bank approval._`;
                 className="input"
                 placeholder="Client Mobile Number (e.g. 9829012345)"
                 value={sharePhone}
-                onChange={e => setSharePhone(e.target.value)}
+                onChange={(e) => setSharePhone(e.target.value)}
                 style={{ maxWidth: 320 }}
               />
               <button
@@ -346,7 +400,8 @@ _Estimate only. Final loan terms subject to bank approval._`;
                 disabled={!sharePhone || sharePhone.replace(/\D/g, '').length < 10}
                 onClick={() => sendWhatsApp(sharePhone)}
               >
-                <Icon name="wa" />Send to this number
+                <Icon name="wa" />
+                Send to this number
               </button>
             </div>
 
@@ -365,13 +420,19 @@ _Estimate only. Final loan terms subject to bank approval._`;
                     </tr>
                   </thead>
                   <tbody>
-                    {amortizationSchedule.map(row => (
+                    {amortizationSchedule.map((row) => (
                       <tr key={row.year}>
-                        <td><b>Year {row.year}</b></td>
+                        <td>
+                          <b>Year {row.year}</b>
+                        </td>
                         <td className="num">{inr(row.opening)}</td>
                         <td className="num">{inr(row.emiPaid)}</td>
-                        <td className="num" style={{ color: 'var(--st-avail)' }}>{inr(row.principal)}</td>
-                        <td className="num" style={{ color: 'var(--hot)' }}>{inr(row.interest)}</td>
+                        <td className="num" style={{ color: 'var(--st-avail)' }}>
+                          {inr(row.principal)}
+                        </td>
+                        <td className="num" style={{ color: 'var(--hot)' }}>
+                          {inr(row.interest)}
+                        </td>
                         <td className="num">{inr(row.closing)}</td>
                       </tr>
                     ))}
@@ -385,4 +446,3 @@ _Estimate only. Final loan terms subject to bank approval._`;
     </Modal>
   );
 }
-

@@ -8,7 +8,7 @@ export function maskPhoneField(row, field, role) {
 }
 
 export function maskPhoneRows(rows, field, role) {
-  return role === 'broker' ? rows.map(row => maskPhoneField(row, field, role)) : rows;
+  return role === 'broker' ? rows.map((row) => maskPhoneField(row, field, role)) : rows;
 }
 
 /** Remove buyer contact details from broker-facing CRM responses. */
@@ -20,5 +20,7 @@ export function protectCustomerFields(row, role, phoneField = 'phone', emailFiel
 }
 
 export function protectCustomerRows(rows, role, phoneField = 'phone', emailField = 'email') {
-  return role === 'broker' ? rows.map(row => protectCustomerFields(row, role, phoneField, emailField)) : rows;
+  return role === 'broker'
+    ? rows.map((row) => protectCustomerFields(row, role, phoneField, emailField))
+    : rows;
 }

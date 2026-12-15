@@ -8,5 +8,8 @@ try {
   process.exit(2);
 }
 
-const result = spawnSync(process.execPath, ['--test', 'test/integration.test.js'], { stdio: 'inherit', env: process.env });
+const result = spawnSync(process.execPath, ['--test', 'test/integration.test.js'], {
+  stdio: 'inherit',
+  env: process.env,
+});
 process.exit(result.status ?? 1);

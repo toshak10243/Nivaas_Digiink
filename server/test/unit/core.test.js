@@ -1,7 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { date, futureDate, futureDateTime, number, oneOf, text, email, phone, record, uuid, unitAreas, projectCharges } from '../../src/lib/validate.js';
+import {
+  date,
+  futureDate,
+  futureDateTime,
+  number,
+  oneOf,
+  text,
+  email,
+  phone,
+  record,
+  uuid,
+  unitAreas,
+  projectCharges,
+} from '../../src/lib/validate.js';
 import { costSheet, emi, scheduleFor } from '../../src/lib/pricing.js';
 import { validateSettings } from '../../src/settings.js';
 import { galleryForShare } from '../../../client/src/lib/share-media.js';
@@ -14,11 +27,28 @@ test('public project and flat galleries keep the right visual scope', () => {
     { kind: 'image', url: 'unit-two', unit_id: 'two' },
     { kind: 'brochure', url: 'brochure' },
   ];
-  const units = [{ id: 'one', unit_type_id: 'a' }, { id: 'two', unit_type_id: 'b' }];
-  assert.deepEqual(galleryForShare(media, null, units).map(item => item.url), ['project', 'type-a', 'unit-one', 'unit-two']);
-  assert.deepEqual(galleryForShare(media, 'one', units).map(item => item.url), ['project', 'type-a', 'unit-one']);
-  assert.deepEqual(galleryForShare(media, 'two', units).map(item => item.url), ['project', 'unit-two']);
-  assert.deepEqual(galleryForShare([], 'one', units, { name: 'Example', cover_url: 'cover' }, [{ id: 'a', name: '2 BHK', floorplan_url: 'plan' }]).map(item => item.url), ['cover', 'plan']);
+  const units = [
+    { id: 'one', unit_type_id: 'a' },
+    { id: 'two', unit_type_id: 'b' },
+  ];
+  assert.deepEqual(
+    galleryForShare(media, null, units).map((item) => item.url),
+    ['project', 'type-a', 'unit-one', 'unit-two'],
+  );
+  assert.deepEqual(
+    galleryForShare(media, 'one', units).map((item) => item.url),
+    ['project', 'type-a', 'unit-one'],
+  );
+  assert.deepEqual(
+    galleryForShare(media, 'two', units).map((item) => item.url),
+    ['project', 'unit-two'],
+  );
+  assert.deepEqual(
+    galleryForShare([], 'one', units, { name: 'Example', cover_url: 'cover' }, [
+      { id: 'a', name: '2 BHK', floorplan_url: 'plan' },
+    ]).map((item) => item.url),
+    ['cover', 'plan'],
+  );
 });
 
 test('number validates required values, ranges, and integer constraints', () => {
@@ -46,9 +76,18 @@ test('date and enum validators reject invalid input', () => {
   assert.throws(() => date('2026-01-02T25:00', 'Date'), /valid ISO date/);
   assert.throws(() => date(1_767_312_000_000, 'Date'), /valid ISO date/);
   assert.throws(() => date('   ', 'Date', { optional: false }), /Date is required/);
-  assert.equal(futureDate('2026-11-18T10:00:00Z', 'Visit date', Date.parse('2026-11-17T10:00:00Z')), '2026-11-18T10:00:00.000Z');
-  assert.throws(() => futureDate('2026-11-17T10:00:00Z', 'Visit date', Date.parse('2026-11-17T10:00:00Z')), /must be in the future/);
-  assert.equal(futureDateTime('2026-11-18T10:00:00+05:30', 'Visit date', Date.parse('2026-11-17T10:00:00Z')), '2026-11-18T04:30:00.000Z');
+  assert.equal(
+    futureDate('2026-11-18T10:00:00Z', 'Visit date', Date.parse('2026-11-17T10:00:00Z')),
+    '2026-11-18T10:00:00.000Z',
+  );
+  assert.throws(
+    () => futureDate('2026-11-17T10:00:00Z', 'Visit date', Date.parse('2026-11-17T10:00:00Z')),
+    /must be in the future/,
+  );
+  assert.equal(
+    futureDateTime('2026-11-18T10:00:00+05:30', 'Visit date', Date.parse('2026-11-17T10:00:00Z')),
+    '2026-11-18T04:30:00.000Z',
+  );
   assert.throws(() => futureDateTime('2026-11-18', 'Visit date'), /include a time and timezone/);
   assert.equal(oneOf('urgent', 'Priority', ['normal', 'urgent']), 'urgent');
   assert.throws(() => oneOf('critical', 'Priority', ['normal', 'urgent']), /must be one of/);
@@ -63,44 +102,93 @@ test('account input validators normalize and reject malformed values', () => {
   assert.throws(() => phone('123'), /valid phone/);
   assert.throws(() => phone({ number: '1234567890' }), /must be text/);
   assert.throws(() => record([], 'Profile'), /must be an object/);
-  assert.equal(uuid('123e4567-e89b-42d3-a456-426614174000'), '123e4567-e89b-42d3-a456-426614174000');
+  assert.equal(
+    uuid('123e4567-e89b-42d3-a456-426614174000'),
+    '123e4567-e89b-42d3-a456-426614174000',
+  );
   assert.throws(() => uuid('not-an-id'), /valid ID/);
 });
 
 test('organization settings accept known values and reject unknown or out-of-range values', () => {
-  assert.deepEqual(validateSettings({ routing: { strategy: 'round_robin', include_brokers: true }, emi: { rate: 8.5 } }), {
-    routing: { strategy: 'round_robin', include_brokers: true }, emi: { rate: 8.5 }
-  });
+  assert.deepEqual(
+    validateSettings({
+      routing: { strategy: 'round_robin', include_brokers: true },
+      emi: { rate: 8.5 },
+    }),
+    {
+      routing: { strategy: 'round_robin', include_brokers: true },
+      emi: { rate: 8.5 },
+    },
+  );
   assert.throws(() => validateSettings({ routing: { target_all: true } }), /Unknown setting/);
   assert.throws(() => validateSettings({ emi: { rate: 101 } }), /from 0 to 100/);
   assert.throws(() => validateSettings({ holds: { hours: '48' } }), /must be a number/);
-  assert.throws(() => validateSettings({ extra: { foo: true } }), /Unknown or invalid settings section/);
+  assert.throws(
+    () => validateSettings({ extra: { foo: true } }),
+    /Unknown or invalid settings section/,
+  );
 });
 
 test('unit areas require realistic carpet, built-up, and super built-up ordering', () => {
-  assert.deepEqual(unitAreas({ carpet_sqft: '900', builtup_sqft: 1100, super_sqft: 1350 }), { carpet_sqft: 900, builtup_sqft: 1100, super_sqft: 1350 });
-  assert.throws(() => unitAreas({ carpet_sqft: 1000, builtup_sqft: 900, super_sqft: 1200 }), /Built-up area cannot be smaller/);
-  assert.throws(() => unitAreas({ carpet_sqft: 900, builtup_sqft: 1100, super_sqft: 1000 }), /Super built-up area cannot be smaller/);
-  assert.throws(() => unitAreas({ carpet_sqft: true, builtup_sqft: 1100, super_sqft: 1300 }), /must be a number/);
+  assert.deepEqual(unitAreas({ carpet_sqft: '900', builtup_sqft: 1100, super_sqft: 1350 }), {
+    carpet_sqft: 900,
+    builtup_sqft: 1100,
+    super_sqft: 1350,
+  });
+  assert.throws(
+    () => unitAreas({ carpet_sqft: 1000, builtup_sqft: 900, super_sqft: 1200 }),
+    /Built-up area cannot be smaller/,
+  );
+  assert.throws(
+    () => unitAreas({ carpet_sqft: 900, builtup_sqft: 1100, super_sqft: 1000 }),
+    /Super built-up area cannot be smaller/,
+  );
+  assert.throws(
+    () => unitAreas({ carpet_sqft: true, builtup_sqft: 1100, super_sqft: 1300 }),
+    /must be a number/,
+  );
 });
 
 test('project charges allow supported fields and enforce value ranges', () => {
-  assert.deepEqual(projectCharges({ parking: '250000', registry_pct: 7.5, stamp_pct: 6 }), { parking: 250000, registry_pct: 7.5, stamp_pct: 6 });
+  assert.deepEqual(projectCharges({ parking: '250000', registry_pct: 7.5, stamp_pct: 6 }), {
+    parking: 250000,
+    registry_pct: 7.5,
+    stamp_pct: 6,
+  });
   assert.throws(() => projectCharges({ gst_pct: 5 }), /Unknown charge/);
   assert.throws(() => projectCharges({ registry_pct: 100.1 }), /at most 100/);
   assert.throws(() => projectCharges({ parking: -1 }), /at least 0/);
 });
 
 test('cost sheet and payment schedule calculate expected totals', () => {
-  const project = { rate_sqft: 2500, charges: { parking: 20_000, club: 10_000, maintenance_deposit: 5_000, registry_pct: 7.5, stamp_pct: 2, registration: 30_000 } };
-  const type = { super_sqft: 100, payment_plan: [{ milestone: 'Booking', pct: 10 }, { milestone: 'Possession', pct: 90 }] };
+  const project = {
+    rate_sqft: 2500,
+    charges: {
+      parking: 20_000,
+      club: 10_000,
+      maintenance_deposit: 5_000,
+      registry_pct: 7.5,
+      stamp_pct: 2,
+      registration: 30_000,
+    },
+  };
+  const type = {
+    super_sqft: 100,
+    payment_plan: [
+      { milestone: 'Booking', pct: 10 },
+      { milestone: 'Possession', pct: 90 },
+    ],
+  };
   const sheet = costSheet(project, type, { plc_pct: 2 });
   assert.equal(sheet.base, 250_000);
   assert.equal(sheet.plc, 5_000);
   assert.equal(sheet.registry, 21_375);
   assert.equal(sheet.total, 311_375);
   assert.equal(sheet.all_in, 346_475);
-  assert.deepEqual(scheduleFor(type, 100_000).map(x => x.amount), [10_000, 90_000]);
+  assert.deepEqual(
+    scheduleFor(type, 100_000).map((x) => x.amount),
+    [10_000, 90_000],
+  );
 });
 
 test('EMI handles zero interest and standard monthly compounding', () => {

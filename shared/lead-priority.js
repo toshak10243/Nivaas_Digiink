@@ -1,21 +1,32 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CLOSED_STAGES = new Set(['booked', 'lost']);
-const clean = value => typeof value === 'string' && value.trim().length > 0;
+const clean = (value) => typeof value === 'string' && value.trim().length > 0;
 
 /** Explainable lead prioritization based on captured CRM signals. */
 export function prioritizeLead(lead, now = Date.now()) {
   if (CLOSED_STAGES.has(lead.stage)) {
-    return { priority_score: 0, priority_level: 'closed', priority_reasons: [], recommended_action: 'No follow-up needed' };
+    return {
+      priority_score: 0,
+      priority_level: 'closed',
+      priority_reasons: [],
+      recommended_action: 'No follow-up needed',
+    };
   }
 
   let score = 0;
   const reasons = [];
-  const add = (points, reason) => { score += points; reasons.push(reason); };
+  const add = (points, reason) => {
+    score += points;
+    reasons.push(reason);
+  };
   if (lead.temperature === 'hot') add(22, 'Marked hot');
   else if (lead.temperature === 'warm') add(12, 'Marked warm');
   else add(4, 'Marked cold');
 
-  const stagePoints = { new: 5, contacted: 8, qualified: 14, visit_scheduled: 20, visit_done: 20, negotiation: 24 }[lead.stage] || 0;
+  const stagePoints =
+    { new: 5, contacted: 8, qualified: 14, visit_scheduled: 20, visit_done: 20, negotiation: 24 }[
+      lead.stage
+    ] || 0;
   if (stagePoints) add(stagePoints, 'Active sales stage');
   if (clean(lead.budget)) add(10, 'Budget captured');
   if (clean(lead.config_pref)) add(12, 'Flat preference captured');
@@ -23,8 +34,10 @@ export function prioritizeLead(lead, now = Date.now()) {
 
   const lastCustomerAt = Date.parse(lead.last_customer_message_at || '');
   const customerAge = now - lastCustomerAt;
-  if (Number.isFinite(lastCustomerAt) && customerAge <= 7 * DAY_MS) add(18, 'Customer recently messaged');
-  else if (Number.isFinite(lastCustomerAt) && customerAge <= 30 * DAY_MS) add(10, 'Customer recently messaged');
+  if (Number.isFinite(lastCustomerAt) && customerAge <= 7 * DAY_MS)
+    add(18, 'Customer recently messaged');
+  else if (Number.isFinite(lastCustomerAt) && customerAge <= 30 * DAY_MS)
+    add(10, 'Customer recently messaged');
   const shareViews = Number(lead.recent_share_views) || 0;
   if (shareViews > 0) add(Math.min(12, shareViews * 4), 'Viewed shared property details');
 
@@ -45,7 +58,9 @@ export function prioritizeLead(lead, now = Date.now()) {
     priority_score: scoreValue,
     priority_level: scoreValue >= 60 ? 'high' : scoreValue >= 35 ? 'medium' : 'low',
     priority_reasons: reasons,
-    recommended_action: (clean(lead.followup_note) ? lead.followup_note.trim() : null)
-      || actionByStage[lead.stage] || 'Review the lead and schedule a follow-up',
+    recommended_action:
+      (clean(lead.followup_note) ? lead.followup_note.trim() : null) ||
+      actionByStage[lead.stage] ||
+      'Review the lead and schedule a follow-up',
   };
 }

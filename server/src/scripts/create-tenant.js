@@ -29,7 +29,10 @@ async function main() {
     console.log('Database Name:    ', result.tenant.db_name);
     console.log('Admin Email:      ', result.adminEmail);
     console.log('Temporary Password:', result.tempPassword);
-    console.log('Plan / Status:    ', `${result.tenant.plan_type} / ${result.tenant.subscription_status}`);
+    console.log(
+      'Plan / Status:    ',
+      `${result.tenant.plan_type} / ${result.tenant.subscription_status}`,
+    );
     console.log('Trial Ends At:    ', result.tenant.trial_ends_at);
     console.log('Welcome Email:    ', result.emailSent ? 'Sent' : 'Simulated (logged)');
     console.log('====================================================================\n');
@@ -40,4 +43,3 @@ async function main() {
 }
 
 main().then(() => process.exit(0));
-

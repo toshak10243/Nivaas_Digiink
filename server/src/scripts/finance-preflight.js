@@ -5,26 +5,47 @@ import pg from 'pg';
 import nodemailer from 'nodemailer';
 
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const envArg = process.argv.find(arg => arg.startsWith('--env='))?.slice('--env='.length);
+const envArg = process.argv.find((arg) => arg.startsWith('--env='))?.slice('--env='.length);
 const envFile = envArg ? path.resolve(envArg) : path.join(serverRoot, '.env');
 dotenv.config({ path: envFile, quiet: true });
 
 const errors = [];
-const requireValue = (condition, message) => { if (!condition) errors.push(message); };
+const requireValue = (condition, message) => {
+  if (!condition) errors.push(message);
+};
 const key = process.env.FINANCE_DATA_KEY || '';
-requireValue(key.length >= 32 && new Set(key).size >= 8 && key !== process.env.JWT_SECRET && !/^(change-me|example|placeholder)/i.test(key),
-  'FINANCE_DATA_KEY must be a separate, stable secret of at least 32 characters.');
-requireValue(Boolean(process.env.DATABASE_URL), 'DATABASE_URL is required to check Finance tables.');
+requireValue(
+  key.length >= 32 &&
+    new Set(key).size >= 8 &&
+    key !== process.env.JWT_SECRET &&
+    !/^(change-me|example|placeholder)/i.test(key),
+  'FINANCE_DATA_KEY must be a separate, stable secret of at least 32 characters.',
+);
+requireValue(
+  Boolean(process.env.DATABASE_URL),
+  'DATABASE_URL is required to check Finance tables.',
+);
 requireValue(Boolean(process.env.SMTP_HOST), 'SMTP_HOST is required for EMI emails.');
 requireValue(Boolean(process.env.SMTP_USER), 'SMTP_USER is required for EMI emails.');
 requireValue(Boolean(process.env.SMTP_PASS), 'SMTP_PASS is required for EMI emails.');
-requireValue(/[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+/.test(process.env.SMTP_FROM || ''),
-  'SMTP_FROM must contain a valid sender email address.');
+requireValue(
+  /[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+/.test(process.env.SMTP_FROM || ''),
+  'SMTP_FROM must contain a valid sender email address.',
+);
 const smtpPort = Number(process.env.SMTP_PORT || 587);
-requireValue(Number.isInteger(smtpPort) && smtpPort >= 1 && smtpPort <= 65535, 'SMTP_PORT must be a valid port.');
+requireValue(
+  Number.isInteger(smtpPort) && smtpPort >= 1 && smtpPort <= 65535,
+  'SMTP_PORT must be a valid port.',
+);
 
-const testRecipient = process.argv.find(arg => arg.startsWith('--send-test='))?.slice('--send-test='.length);
-if (testRecipient) requireValue(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testRecipient), 'The test recipient must be an email address.');
+const testRecipient = process.argv
+  .find((arg) => arg.startsWith('--send-test='))
+  ?.slice('--send-test='.length);
+if (testRecipient)
+  requireValue(
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testRecipient),
+    'The test recipient must be an email address.',
+  );
 
 async function checkFinanceTables(databaseUrl, label) {
   const db = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 });
@@ -42,12 +63,15 @@ async function checkFinanceTables(databaseUrl, label) {
       to_regclass('finance_waiver_allocations') IS NOT NULL AS waivers,
       to_regclass('finance_documents') IS NOT NULL AS documents,
       to_regclass('finance_reminder_deliveries') IS NOT NULL AS deliveries`);
-    for (const [table, exists] of Object.entries(rows[0])) requireValue(exists, `${label}: Finance ${table} table is missing; apply migrations.`);
+    for (const [table, exists] of Object.entries(rows[0]))
+      requireValue(exists, `${label}: Finance ${table} table is missing; apply migrations.`);
     if (rows[0].deliveries) {
       const { rows: constraints } = await db.query(`SELECT pg_get_constraintdef(c.oid) AS definition
         FROM pg_constraint c WHERE c.conrelid='finance_reminder_deliveries'::regclass AND c.contype='c'`);
-      requireValue(constraints.some(row => row.definition.includes('email')),
-        `${label}: Finance reminder deliveries do not accept email; apply migrations.`);
+      requireValue(
+        constraints.some((row) => row.definition.includes('email')),
+        `${label}: Finance reminder deliveries do not accept email; apply migrations.`,
+      );
     }
     if (rows[0].reversals && rows[0].closures && rows[0].waivers) {
       const { rows: columns } = await db.query(`SELECT
@@ -55,7 +79,10 @@ async function checkFinanceTables(databaseUrl, label) {
         EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='finance_waiver_allocations' AND column_name='closure_id') AS waiver_closure_id,
         EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='finance_receipt_reversals'::regclass AND tgname='finance_ledger_immutable') AS immutable_reversals`);
       for (const [column, exists] of Object.entries(columns[0]))
-        requireValue(exists, `${label}: Finance reversal ${column} migration is missing; apply migrations.`);
+        requireValue(
+          exists,
+          `${label}: Finance reversal ${column} migration is missing; apply migrations.`,
+        );
     }
   } catch (error) {
     errors.push(`${label}: Finance database check failed: ${error.message}`);
@@ -68,7 +95,8 @@ if (process.env.DATABASE_URL) {
   await checkFinanceTables(process.env.DATABASE_URL, 'Default database');
   if (process.env.SAAS_MODE === 'true') {
     const baseUrl = new URL(process.env.DATABASE_URL);
-    const masterUrl = process.env.MASTER_DATABASE_URL || new URL('/nivaas_master', baseUrl).toString();
+    const masterUrl =
+      process.env.MASTER_DATABASE_URL || new URL('/nivaas_master', baseUrl).toString();
     const master = new pg.Client({ connectionString: masterUrl, connectionTimeoutMillis: 5000 });
     try {
       await master.connect();
@@ -111,7 +139,8 @@ if (errors.length) {
           subject: 'Nivaas Finance email test',
           text: 'This is a test of Finance EMI email delivery. No payment is due because of this test.',
         });
-        if (!sent.messageId || sent.rejected?.length) throw new Error('SMTP did not confirm the test recipient.');
+        if (!sent.messageId || sent.rejected?.length)
+          throw new Error('SMTP did not confirm the test recipient.');
         console.log('Finance test email was accepted by SMTP. Check the recipient inbox.');
       }
     } catch (error) {
@@ -121,6 +150,8 @@ if (errors.length) {
       transport.close();
     }
   } else {
-    console.log('SMTP connection and delivery have not been verified; use --verify-smtp or --send-test=address.');
+    console.log(
+      'SMTP connection and delivery have not been verified; use --verify-smtp or --send-test=address.',
+    );
   }
 }

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isPaymentSettingsReady, paymentMethodsFromSettings, validatePaymentSettings } from '../../src/lib/payment-settings.js';
+import {
+  isPaymentSettingsReady,
+  paymentMethodsFromSettings,
+  validatePaymentSettings,
+} from '../../src/lib/payment-settings.js';
 
 const valid = {
   upi_id: 'nivaas.operations@icici',
@@ -18,14 +22,31 @@ test('payment destinations stay hidden until an admin verifies valid UPI and ban
   assert.equal(paymentMethodsFromSettings({ ...valid, payment_details_verified: false }), null);
   assert.deepEqual(paymentMethodsFromSettings(valid), {
     upi: { upiId: valid.upi_id, payeeName: valid.account_name },
-    bank: { accountName: valid.account_name, bankName: valid.bank_name, accountNumber: valid.account_number, ifscCode: valid.ifsc_code },
+    bank: {
+      accountName: valid.account_name,
+      bankName: valid.bank_name,
+      accountNumber: valid.account_number,
+      ifscCode: valid.ifsc_code,
+    },
   });
 });
 
 test('verified payment settings reject malformed destinations and unsupported properties', () => {
   assert.throws(() => validatePaymentSettings({ ...valid, upi_id: 'invalid' }), /valid UPI ID/);
-  assert.throws(() => validatePaymentSettings({ ...valid, ifsc_code: 'bad-ifsc' }), /valid UPI ID.*IFSC/);
-  assert.throws(() => validatePaymentSettings({ ...valid, support_email: 'bad-email' }), /valid support email/);
-  assert.throws(() => validatePaymentSettings({ ...valid, secret: 'unexpected' }), /Unsupported payment setting/);
-  assert.equal(validatePaymentSettings({ ...valid, ifsc_code: 'abcd0123456' }).ifsc_code, 'ABCD0123456');
+  assert.throws(
+    () => validatePaymentSettings({ ...valid, ifsc_code: 'bad-ifsc' }),
+    /valid UPI ID.*IFSC/,
+  );
+  assert.throws(
+    () => validatePaymentSettings({ ...valid, support_email: 'bad-email' }),
+    /valid support email/,
+  );
+  assert.throws(
+    () => validatePaymentSettings({ ...valid, secret: 'unexpected' }),
+    /Unsupported payment setting/,
+  );
+  assert.equal(
+    validatePaymentSettings({ ...valid, ifsc_code: 'abcd0123456' }).ifsc_code,
+    'ABCD0123456',
+  );
 });

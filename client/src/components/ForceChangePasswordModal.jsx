@@ -93,12 +93,16 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
             Set Your Permanent Password
           </h2>
           <div style={{ fontSize: 13.5, color: '#DBEAFE' }}>
-            Namaste <b>{me?.user?.name}</b>! Please replace your temporary password with a secure permanent one to activate your workspace.
+            Namaste <b>{me?.user?.name}</b>! Please replace your temporary password with a secure
+            permanent one to activate your workspace.
           </div>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <form
+          onSubmit={handleSubmit}
+          style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 16 }}
+        >
           {error && (
             <div
               style={{
@@ -125,7 +129,13 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
               className="input"
               value={current}
               onChange={(e) => setCurrent(e.target.value)}
-              style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 14 }}
+              style={{
+                width: '100%',
+                padding: '11px 14px',
+                borderRadius: 8,
+                border: '1px solid #CBD5E1',
+                fontSize: 14,
+              }}
             />
           </Field>
 
@@ -139,7 +149,13 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
               className="input"
               value={next}
               onChange={(e) => setNext(e.target.value)}
-              style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 14 }}
+              style={{
+                width: '100%',
+                padding: '11px 14px',
+                borderRadius: 8,
+                border: '1px solid #CBD5E1',
+                fontSize: 14,
+              }}
             />
           </Field>
 
@@ -153,7 +169,13 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
               className="input"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
-              style={{ width: '100%', padding: '11px 14px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 14 }}
+              style={{
+                width: '100%',
+                padding: '11px 14px',
+                borderRadius: 8,
+                border: '1px solid #CBD5E1',
+                fontSize: 14,
+              }}
             />
           </Field>
 
@@ -179,4 +201,3 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
     </div>
   );
 }
-

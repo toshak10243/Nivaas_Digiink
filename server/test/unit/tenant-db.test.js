@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tenantStorage, runWithTenant, getActivePool, defaultPool } from '../../src/lib/tenant-db.js';
+import {
+  tenantStorage,
+  runWithTenant,
+  getActivePool,
+  defaultPool,
+} from '../../src/lib/tenant-db.js';
 import { q, one } from '../../src/db.js';
 
 test('tenant-db defaults to default pool outside tenant context', () => {
@@ -10,7 +15,7 @@ test('tenant-db defaults to default pool outside tenant context', () => {
 
 test('runWithTenant sets tenant context in AsyncLocalStorage', async () => {
   const mockTenant = { slug: 'testtenant', db_name: 'nivaas_testtenant' };
-  
+
   await runWithTenant(mockTenant, async () => {
     const store = tenantStorage.getStore();
     assert.ok(store, 'Store should exist');
@@ -19,6 +24,9 @@ test('runWithTenant sets tenant context in AsyncLocalStorage', async () => {
   });
 
   // After exiting runWithTenant, context should be cleared
-  assert.equal(tenantStorage.getStore(), undefined, 'Store should be cleared outside runWithTenant');
+  assert.equal(
+    tenantStorage.getStore(),
+    undefined,
+    'Store should be cleared outside runWithTenant',
+  );
 });
-

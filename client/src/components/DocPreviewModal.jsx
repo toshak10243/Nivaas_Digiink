@@ -4,16 +4,42 @@ import { inr, money, date, dateTime, phone, sqft } from '../lib/format.js';
 
 export function numberToWordsINR(num) {
   if (!num || isNaN(num) || num <= 0) return 'Zero Rupees Only';
-  const a = ['', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ', 'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ', 'Seventeen ', 'Eighteen ', 'Nineteen '];
+  const a = [
+    '',
+    'One ',
+    'Two ',
+    'Three ',
+    'Four ',
+    'Five ',
+    'Six ',
+    'Seven ',
+    'Eight ',
+    'Nine ',
+    'Ten ',
+    'Eleven ',
+    'Twelve ',
+    'Thirteen ',
+    'Fourteen ',
+    'Fifteen ',
+    'Sixteen ',
+    'Seventeen ',
+    'Eighteen ',
+    'Nineteen ',
+  ];
   const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-  const n = ('000000000' + Math.floor(num)).slice(-9).match(/^(\d{2})(\d{2})(\d{2})(\d{1})(\d{2})$/);
+  const n = ('000000000' + Math.floor(num))
+    .slice(-9)
+    .match(/^(\d{2})(\d{2})(\d{2})(\d{1})(\d{2})$/);
   if (!n) return '';
   let str = '';
-  str += (Number(n[1]) !== 0) ? (a[Number(n[1])] || b[n[1][0]] + ' ' + a[n[1][1]]) + 'Crore ' : '';
-  str += (Number(n[2]) !== 0) ? (a[Number(n[2])] || b[n[2][0]] + ' ' + a[n[2][1]]) + 'Lakh ' : '';
-  str += (Number(n[3]) !== 0) ? (a[Number(n[3])] || b[n[3][0]] + ' ' + a[n[3][1]]) + 'Thousand ' : '';
-  str += (Number(n[4]) !== 0) ? (a[Number(n[4])] || b[n[4][0]] + ' ' + a[n[4][1]]) + 'Hundred ' : '';
-  str += (Number(n[5]) !== 0) ? ((str !== '') ? 'and ' : '') + (a[Number(n[5])] || b[n[5][0]] + ' ' + a[n[5][1]]) : '';
+  str += Number(n[1]) !== 0 ? (a[Number(n[1])] || b[n[1][0]] + ' ' + a[n[1][1]]) + 'Crore ' : '';
+  str += Number(n[2]) !== 0 ? (a[Number(n[2])] || b[n[2][0]] + ' ' + a[n[2][1]]) + 'Lakh ' : '';
+  str += Number(n[3]) !== 0 ? (a[Number(n[3])] || b[n[3][0]] + ' ' + a[n[3][1]]) + 'Thousand ' : '';
+  str += Number(n[4]) !== 0 ? (a[Number(n[4])] || b[n[4][0]] + ' ' + a[n[4][1]]) + 'Hundred ' : '';
+  str +=
+    Number(n[5]) !== 0
+      ? (str !== '' ? 'and ' : '') + (a[Number(n[5])] || b[n[5][0]] + ' ' + a[n[5][1]])
+      : '';
   return 'Rupees ' + str.trim() + ' Only';
 }
 
@@ -22,15 +48,20 @@ export default function DocPreviewModal({ type, data = {}, onClose, say = alert 
 
   const getDocTitle = () => {
     switch (type) {
-      case 'cost_sheet': return 'Official Cost Sheet & Price Quote';
-      case 'demand_letter': return 'Payment Demand Notice / Milestone Call';
-      case 'receipt': return 'Official Payment Acknowledgment Receipt';
-      default: return 'Document Preview';
+      case 'cost_sheet':
+        return 'Official Cost Sheet & Price Quote';
+      case 'demand_letter':
+        return 'Payment Demand Notice / Milestone Call';
+      case 'receipt':
+        return 'Official Payment Acknowledgment Receipt';
+      default:
+        return 'Document Preview';
     }
   };
 
   const handlePrint = () => {
-    const sheetEl = printRef.current?.querySelector('.doc-sheet') || document.querySelector('.doc-sheet');
+    const sheetEl =
+      printRef.current?.querySelector('.doc-sheet') || document.querySelector('.doc-sheet');
     if (!sheetEl) {
       window.print();
       return;
@@ -391,7 +422,11 @@ export default function DocPreviewModal({ type, data = {}, onClose, say = alert 
       </html>`;
 
     // Strategy 1: Open clean popup window (Chrome/Edge/Safari never blanks this)
-    const printWin = window.open('', '_blank', 'width=900,height=960,toolbar=0,scrollbars=1,status=0');
+    const printWin = window.open(
+      '',
+      '_blank',
+      'width=900,height=960,toolbar=0,scrollbars=1,status=0',
+    );
     if (printWin) {
       printWin.document.open();
       printWin.document.write(printableHtml);
@@ -451,7 +486,9 @@ export default function DocPreviewModal({ type, data = {}, onClose, say = alert 
   const shareWhatsApp = () => {
     const text = getWhatsAppMessage();
     const phoneNo = (data?.lead?.phone || data?.booking?.customer_phone || '').replace(/\D/g, '');
-    const url = phoneNo ? `https://wa.me/${phoneNo}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    const url = phoneNo
+      ? `https://wa.me/${phoneNo}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
     window.open(url, '_blank');
   };
 
@@ -467,10 +504,21 @@ export default function DocPreviewModal({ type, data = {}, onClose, say = alert 
       wide
       footer={
         <div className="doc-modal-actions">
-          <button className="btn ghost" onClick={onClose}>Close</button>
-          <button className="btn" onClick={handleCopy}><Icon name="copy" />Copy Text</button>
-          <button className="btn wa-btn" onClick={shareWhatsApp}><Icon name="wa" />Share on WhatsApp</button>
-          <button className="btn sun" onClick={handlePrint}><Icon name="download" />Print / Save PDF</button>
+          <button className="btn ghost" onClick={onClose}>
+            Close
+          </button>
+          <button className="btn" onClick={handleCopy}>
+            <Icon name="copy" />
+            Copy Text
+          </button>
+          <button className="btn wa-btn" onClick={shareWhatsApp}>
+            <Icon name="wa" />
+            Share on WhatsApp
+          </button>
+          <button className="btn sun" onClick={handlePrint}>
+            <Icon name="download" />
+            Print / Save PDF
+          </button>
         </div>
       }
     >
@@ -488,13 +536,21 @@ function DocHeader({ org, project, docType, docRef, docDate }) {
     <div className="doc-header">
       <div className="doc-brand">
         <div className="doc-org-name">{org?.name || 'NIVAAS DEVELOPERS & INFRA'}</div>
-        <div className="doc-org-sub">RERA Promoter Reg: {org?.rera_promoter || 'RAJ/P/2023/1842'} · CIN: U70109RJ2022PTC081290</div>
-        <div className="doc-org-sub">{org?.address || 'Corporate Tower, Tonk Road, Jaipur, Rajasthan 302015'}</div>
+        <div className="doc-org-sub">
+          RERA Promoter Reg: {org?.rera_promoter || 'RAJ/P/2023/1842'} · CIN: U70109RJ2022PTC081290
+        </div>
+        <div className="doc-org-sub">
+          {org?.address || 'Corporate Tower, Tonk Road, Jaipur, Rajasthan 302015'}
+        </div>
       </div>
       <div className="doc-meta-right">
         <div className="doc-badge">{docType}</div>
-        <div className="doc-meta-item"><b>Ref:</b> {docRef}</div>
-        <div className="doc-meta-item"><b>Date:</b> {docDate}</div>
+        <div className="doc-meta-item">
+          <b>Ref:</b> {docRef}
+        </div>
+        <div className="doc-meta-item">
+          <b>Date:</b> {docDate}
+        </div>
       </div>
     </div>
   );
@@ -502,7 +558,11 @@ function DocHeader({ org, project, docType, docRef, docDate }) {
 
 function CostSheetView({ data }) {
   const { project = {}, unit = {}, cs = {}, lead = {}, org = {} } = data;
-  const today = new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  const today = new Date().toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
   const refNo = `CS-${unit?.unit_no || 'UNIT'}-${Math.floor(1000 + Math.random() * 9000)}`;
 
   return (
@@ -518,19 +578,44 @@ function CostSheetView({ data }) {
       <div className="doc-project-banner">
         <div>
           <h3>{project.name || 'Project Name'}</h3>
-          <p className="muted">{project.location || 'Prime Location'}, {project.city || 'Jaipur'} · RERA: <b>{project.rera_no || 'RAJ/P/2024/9912'}</b></p>
+          <p className="muted">
+            {project.location || 'Prime Location'}, {project.city || 'Jaipur'} · RERA:{' '}
+            <b>{project.rera_no || 'RAJ/P/2024/9912'}</b>
+          </p>
         </div>
-        <div className="doc-project-badge">Possession: <b>{project.possession || 'Dec 2026'}</b></div>
+        <div className="doc-project-badge">
+          Possession: <b>{project.possession || 'Dec 2026'}</b>
+        </div>
       </div>
 
       <div className="doc-section-title">Unit Specifications</div>
       <div className="doc-grid-table">
-        <div className="doc-grid-cell"><span>Unit No</span><b>{unit.unit_no}</b></div>
-        <div className="doc-grid-cell"><span>Configuration</span><b>{unit.type_name || `${unit.bhk || 3} BHK`}</b></div>
-        <div className="doc-grid-cell"><span>Tower & Floor</span><b>Tower {unit.tower || 'A'}, Floor {unit.floor}</b></div>
-        <div className="doc-grid-cell"><span>Facing</span><b>{unit.facing || 'East (Park Facing)'}</b></div>
-        <div className="doc-grid-cell"><span>Carpet Area</span><b>{sqft(unit.carpet_sqft || 1050)}</b></div>
-        <div className="doc-grid-cell"><span>Super Built-up Area</span><b>{sqft(unit.super_sqft || 1450)}</b></div>
+        <div className="doc-grid-cell">
+          <span>Unit No</span>
+          <b>{unit.unit_no}</b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Configuration</span>
+          <b>{unit.type_name || `${unit.bhk || 3} BHK`}</b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Tower & Floor</span>
+          <b>
+            Tower {unit.tower || 'A'}, Floor {unit.floor}
+          </b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Facing</span>
+          <b>{unit.facing || 'East (Park Facing)'}</b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Carpet Area</span>
+          <b>{sqft(unit.carpet_sqft || 1050)}</b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Super Built-up Area</span>
+          <b>{sqft(unit.super_sqft || 1450)}</b>
+        </div>
       </div>
 
       {lead?.name && (
@@ -551,41 +636,65 @@ function CostSheetView({ data }) {
         </thead>
         <tbody>
           <tr>
-            <td><b>Basic Sale Price (BSP)</b></td>
-            <td>{sqft(cs.sqft || unit.super_sqft)} × {inr(cs.rate || project.rate_sqft || 5200)}/sq ft</td>
-            <td className="doc-tar num">{inr(cs.base || (unit.super_sqft || 1400) * (project.rate_sqft || 5200))}</td>
+            <td>
+              <b>Basic Sale Price (BSP)</b>
+            </td>
+            <td>
+              {sqft(cs.sqft || unit.super_sqft)} × {inr(cs.rate || project.rate_sqft || 5200)}/sq ft
+            </td>
+            <td className="doc-tar num">
+              {inr(cs.base || (unit.super_sqft || 1400) * (project.rate_sqft || 5200))}
+            </td>
           </tr>
           {Boolean(cs.plc || unit.plc_pct) && (
             <tr>
-              <td><b>Preferential Location Charge (PLC)</b></td>
+              <td>
+                <b>Preferential Location Charge (PLC)</b>
+              </td>
               <td>{unit.plc_pct || cs.plc_pct || 5}% on Basic Sale Price</td>
               <td className="doc-tar num">{inr(cs.plc || Math.round(cs.base * 0.05))}</td>
             </tr>
           )}
           <tr>
-            <td><b>Covered Car Parking</b></td>
+            <td>
+              <b>Covered Car Parking</b>
+            </td>
             <td>1 Reserved Basement Space</td>
             <td className="doc-tar num">{inr(cs.parking || 300000)}</td>
           </tr>
           <tr>
-            <td><b>Club Membership & Amenities</b></td>
+            <td>
+              <b>Club Membership & Amenities</b>
+            </td>
             <td>Lifetime Access to Clubhouse, Gym & Pool</td>
             <td className="doc-tar num">{inr(cs.club || 150000)}</td>
           </tr>
           <tr>
-            <td><b>Registry charge</b></td>
+            <td>
+              <b>Registry charge</b>
+            </td>
             <td>{cs.registry_pct ?? 7.5}% of property cost</td>
-            <td className="doc-tar num">{inr(cs.registry ?? Math.round((cs.base || 6000000) * 0.075))}</td>
+            <td className="doc-tar num">
+              {inr(cs.registry ?? Math.round((cs.base || 6000000) * 0.075))}
+            </td>
           </tr>
           <tr>
-            <td><b>Interest-Free Maintenance Security (IFMS)</b></td>
+            <td>
+              <b>Interest-Free Maintenance Security (IFMS)</b>
+            </td>
             <td>Sinking Fund Deposit (Payable at possession)</td>
             <td className="doc-tar num">{inr(cs.deposit || 75000)}</td>
           </tr>
           <tr className="doc-total-row">
-            <td><b>TOTAL ALL-INCLUSIVE PRICE</b></td>
-            <td><b>Inclusive of registry, Parking, Club & IFMS</b></td>
-            <td className="doc-tar num"><b>{inr(cs.total || unit.price || 0)}</b></td>
+            <td>
+              <b>TOTAL ALL-INCLUSIVE PRICE</b>
+            </td>
+            <td>
+              <b>Inclusive of registry, Parking, Club & IFMS</b>
+            </td>
+            <td className="doc-tar num">
+              <b>{inr(cs.total || unit.price || 0)}</b>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -596,7 +705,10 @@ function CostSheetView({ data }) {
 
       <div className="doc-section-title">Government Charges (At Possession)</div>
       <div className="doc-notes-box">
-        Stamp Duty ({cs.stamp_pct || 6}%) & Registration Charges ({inr(cs.registration || 30000)}) are estimated at <b>{inr((cs.stamp || 0) + (cs.registration || 30000))}</b> and payable directly to the Sub-Registrar / Government Treasury at the time of legal conveyance/registry.
+        Stamp Duty ({cs.stamp_pct || 6}%) & Registration Charges ({inr(cs.registration || 30000)})
+        are estimated at <b>{inr((cs.stamp || 0) + (cs.registration || 30000))}</b> and payable
+        directly to the Sub-Registrar / Government Treasury at the time of legal
+        conveyance/registry.
       </div>
 
       {project.payment_plan && (
@@ -615,7 +727,9 @@ function CostSheetView({ data }) {
                 <tr key={i}>
                   <td>{m.milestone}</td>
                   <td className="doc-tar">{m.pct}%</td>
-                  <td className="doc-tar num">{inr(Math.round(((cs.total || unit.price || 0) * m.pct) / 100))}</td>
+                  <td className="doc-tar num">
+                    {inr(Math.round(((cs.total || unit.price || 0) * m.pct) / 100))}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -639,8 +753,18 @@ function CostSheetView({ data }) {
 
 function DemandLetterView({ data }) {
   const { booking = {}, milestone = {}, project = {}, org = {} } = data;
-  const today = new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const dueDate = milestone.due_date || new Date(Date.now() + 15 * 864e5).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  const today = new Date().toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const dueDate =
+    milestone.due_date ||
+    new Date(Date.now() + 15 * 864e5).toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
   const refNo = `DL-${booking.unit_no || 'UNIT'}-${Math.floor(1000 + Math.random() * 9000)}`;
   const dueAmt = milestone.amount || milestone.due_amount || 0;
 
@@ -655,19 +779,27 @@ function DemandLetterView({ data }) {
       />
 
       <div className="doc-to-box">
-        <b>To:</b><br />
-        <strong>{booking.customer_name || 'Valued Homebuyer'}</strong><br />
-        <span>Mobile: {phone(booking.customer_phone)}</span><br />
+        <b>To:</b>
+        <br />
+        <strong>{booking.customer_name || 'Valued Homebuyer'}</strong>
+        <br />
+        <span>Mobile: {phone(booking.customer_phone)}</span>
+        <br />
         {booking.customer_email && <span>Email: {booking.customer_email}</span>}
       </div>
 
       <div className="doc-subject">
-        <b>SUBJECT:</b> Notice of Payment Demand for Completion of Milestone: <u>"{milestone.milestone || 'Next Construction Milestone'}"</u> in respect of Flat No. <b>{booking.unit_no}</b>, {booking.project_name || project.name}.
+        <b>SUBJECT:</b> Notice of Payment Demand for Completion of Milestone:{' '}
+        <u>"{milestone.milestone || 'Next Construction Milestone'}"</u> in respect of Flat No.{' '}
+        <b>{booking.unit_no}</b>, {booking.project_name || project.name}.
       </div>
 
       <p className="doc-para">
         Dear {booking.customer_name?.split(' ')[0] || 'Sir/Madam'},<br />
-        We are pleased to inform you that construction at <b>{booking.project_name || project.name}</b> is progressing as per schedule. The architectural milestone mentioned below has been duly certified by the project supervising engineer and is now complete.
+        We are pleased to inform you that construction at{' '}
+        <b>{booking.project_name || project.name}</b> is progressing as per schedule. The
+        architectural milestone mentioned below has been duly certified by the project supervising
+        engineer and is now complete.
       </p>
 
       <div className="doc-section-title">Milestone Payment Summary</div>
@@ -675,7 +807,11 @@ function DemandLetterView({ data }) {
         <tbody>
           <tr>
             <td>Unit No. & Project</td>
-            <td className="doc-tar"><b>Flat {booking.unit_no}, {booking.project_name || project.name}</b></td>
+            <td className="doc-tar">
+              <b>
+                Flat {booking.unit_no}, {booking.project_name || project.name}
+              </b>
+            </td>
           </tr>
           <tr>
             <td>Total Agreed Deal Value</td>
@@ -686,16 +822,24 @@ function DemandLetterView({ data }) {
             <td className="doc-tar num text-ok">{inr(booking.paid || 0)}</td>
           </tr>
           <tr className="doc-demand-highlight">
-            <td><b>AMOUNT CURRENTLY DUE FOR THIS MILESTONE</b></td>
-            <td className="doc-tar num"><b>{inr(dueAmt)}</b></td>
+            <td>
+              <b>AMOUNT CURRENTLY DUE FOR THIS MILESTONE</b>
+            </td>
+            <td className="doc-tar num">
+              <b>{inr(dueAmt)}</b>
+            </td>
           </tr>
           <tr>
             <td>Due Date for Remittance</td>
-            <td className="doc-tar"><b>{dueDate}</b> (within 15 days)</td>
+            <td className="doc-tar">
+              <b>{dueDate}</b> (within 15 days)
+            </td>
           </tr>
           <tr>
             <td>Remaining Balance Post This Payment</td>
-            <td className="doc-tar num">{inr(Math.max(0, (booking.deal_value || 0) - (booking.paid || 0) - dueAmt))}</td>
+            <td className="doc-tar num">
+              {inr(Math.max(0, (booking.deal_value || 0) - (booking.paid || 0) - dueAmt))}
+            </td>
           </tr>
         </tbody>
       </table>
@@ -707,17 +851,40 @@ function DemandLetterView({ data }) {
       <div className="doc-section-title">Bank Remittance & RTGS / NEFT Details</div>
       <div className="doc-bank-box">
         <div className="doc-bank-grid">
-          <div><span>Account Name:</span><b>{org.name || 'Nivaas Project'} RERA Master Collection Escrow A/c</b></div>
-          <div><span>Bank Name:</span><b>HDFC Bank Limited</b></div>
-          <div><span>Account Number:</span><b className="mono">50200084920192</b></div>
-          <div><span>IFSC Code:</span><b className="mono">HDFC0001842</b></div>
-          <div><span>Branch:</span><b>Tonk Road Commercial Branch, Jaipur</b></div>
-          <div><span>Payment Remarks / Memo:</span><b className="mono">{booking.unit_no} - {booking.customer_name?.split(' ')[0]}</b></div>
+          <div>
+            <span>Account Name:</span>
+            <b>{org.name || 'Nivaas Project'} RERA Master Collection Escrow A/c</b>
+          </div>
+          <div>
+            <span>Bank Name:</span>
+            <b>HDFC Bank Limited</b>
+          </div>
+          <div>
+            <span>Account Number:</span>
+            <b className="mono">50200084920192</b>
+          </div>
+          <div>
+            <span>IFSC Code:</span>
+            <b className="mono">HDFC0001842</b>
+          </div>
+          <div>
+            <span>Branch:</span>
+            <b>Tonk Road Commercial Branch, Jaipur</b>
+          </div>
+          <div>
+            <span>Payment Remarks / Memo:</span>
+            <b className="mono">
+              {booking.unit_no} - {booking.customer_name?.split(' ')[0]}
+            </b>
+          </div>
         </div>
       </div>
 
       <p className="doc-notes-text">
-        * Please mention your Unit No. ({booking.unit_no}) in the transaction narration for swift automated ledger crediting. Prompt receipt acknowledgment will be dispatched via WhatsApp & SMS. As per RERA regulations, delayed payments beyond the due date attract interest at SBI MCLR + 2% per annum.
+        * Please mention your Unit No. ({booking.unit_no}) in the transaction narration for swift
+        automated ledger crediting. Prompt receipt acknowledgment will be dispatched via WhatsApp &
+        SMS. As per RERA regulations, delayed payments beyond the due date attract interest at SBI
+        MCLR + 2% per annum.
       </p>
 
       <div className="doc-signatures">
@@ -736,8 +903,12 @@ function DemandLetterView({ data }) {
 
 function ReceiptView({ data }) {
   const { booking = {}, payment = {}, project = {}, org = {} } = data;
-  const payDate = payment.paid_on ? date(payment.paid_on) : new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const refNo = payment.ref ? `RCP-${payment.ref}` : `RCP-${payment.id || Math.floor(1000 + Math.random() * 9000)}`;
+  const payDate = payment.paid_on
+    ? date(payment.paid_on)
+    : new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  const refNo = payment.ref
+    ? `RCP-${payment.ref}`
+    : `RCP-${payment.id || Math.floor(1000 + Math.random() * 9000)}`;
 
   return (
     <div className="doc-sheet">
@@ -757,11 +928,15 @@ function ReceiptView({ data }) {
         <tbody>
           <tr>
             <td>Received With Thanks From</td>
-            <td><b>{booking.customer_name || 'Homebuyer'}</b></td>
+            <td>
+              <b>{booking.customer_name || 'Homebuyer'}</b>
+            </td>
           </tr>
           <tr>
             <td>Lead Number</td>
-            <td className="mono"><b>{booking.lead_number}</b></td>
+            <td className="mono">
+              <b>{booking.lead_number}</b>
+            </td>
           </tr>
           <tr>
             <td>Mobile / Contact</td>
@@ -769,23 +944,36 @@ function ReceiptView({ data }) {
           </tr>
           <tr>
             <td>Property / Unit Details</td>
-            <td><b>Flat {booking.unit_no}</b>, Tower {booking.tower || 'A'}, {booking.project_name || project.name}</td>
+            <td>
+              <b>Flat {booking.unit_no}</b>, Tower {booking.tower || 'A'},{' '}
+              {booking.project_name || project.name}
+            </td>
           </tr>
           <tr className="doc-demand-highlight">
-            <td><b>Amount Received</b></td>
-            <td className="num"><b>{inr(payment.amount || 0)}</b></td>
+            <td>
+              <b>Amount Received</b>
+            </td>
+            <td className="num">
+              <b>{inr(payment.amount || 0)}</b>
+            </td>
           </tr>
           <tr>
             <td>Amount in Words</td>
-            <td><b>{numberToWordsINR(payment.amount || 0)}</b></td>
+            <td>
+              <b>{numberToWordsINR(payment.amount || 0)}</b>
+            </td>
           </tr>
           <tr>
             <td>Payment Mode</td>
-            <td><b>{payment.mode || 'NEFT / RTGS'}</b></td>
+            <td>
+              <b>{payment.mode || 'NEFT / RTGS'}</b>
+            </td>
           </tr>
           <tr>
             <td>Transaction Ref / UTR / Cheque No.</td>
-            <td className="mono"><b>{payment.ref || 'UTR' + Math.floor(100000 + Math.random() * 900000)}</b></td>
+            <td className="mono">
+              <b>{payment.ref || 'UTR' + Math.floor(100000 + Math.random() * 900000)}</b>
+            </td>
           </tr>
           <tr>
             <td>Credited Against</td>
@@ -800,13 +988,26 @@ function ReceiptView({ data }) {
 
       <div className="doc-section-title">Ledger Summary (After This Payment)</div>
       <div className="doc-grid-table">
-        <div className="doc-grid-cell"><span>Total Deal Value</span><b>{inr(booking.deal_value || 0)}</b></div>
-        <div className="doc-grid-cell"><span>Total Paid to Date</span><b className="text-ok">{inr(booking.paid || payment.amount || 0)}</b></div>
-        <div className="doc-grid-cell"><span>Outstanding Balance</span><b>{inr(Math.max(0, (booking.deal_value || 0) - (booking.paid || payment.amount || 0)))}</b></div>
+        <div className="doc-grid-cell">
+          <span>Total Deal Value</span>
+          <b>{inr(booking.deal_value || 0)}</b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Total Paid to Date</span>
+          <b className="text-ok">{inr(booking.paid || payment.amount || 0)}</b>
+        </div>
+        <div className="doc-grid-cell">
+          <span>Outstanding Balance</span>
+          <b>
+            {inr(Math.max(0, (booking.deal_value || 0) - (booking.paid || payment.amount || 0)))}
+          </b>
+        </div>
       </div>
 
       <div className="doc-notes-box" style={{ marginTop: 20 }}>
-        Note: Payment received subject to realization in case of Cheque/Draft. This is a computer-generated, digitally signed official receipt and does not require a physical rubber stamp.
+        Note: Payment received subject to realization in case of Cheque/Draft. This is a
+        computer-generated, digitally signed official receipt and does not require a physical rubber
+        stamp.
       </div>
 
       <div className="doc-signatures">
@@ -822,4 +1023,3 @@ function ReceiptView({ data }) {
     </div>
   );
 }
-

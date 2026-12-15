@@ -2,7 +2,8 @@ import { config } from '../config.js';
 import { masterDb, tenantStorage } from '../db.js';
 import { hasSubscriptionAccess } from './subscription-plans.js';
 
-export const isTenantDomain = domain => typeof domain === 'string' &&
+export const isTenantDomain = (domain) =>
+  typeof domain === 'string' &&
   /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain);
 
 export function workspacePublicUrl(tenant = tenantStorage.getStore()?.tenant) {
@@ -16,7 +17,8 @@ export function catalogWorkspaces() {
     FROM tenants WHERE provisioning_state='ready' AND deletion_state IN ('none','scheduled') ORDER BY id`);
 }
 
-export const workspaceCanAutomate = tenant => !tenant || (tenant.deletion_state === 'none' && hasSubscriptionAccess(tenant));
+export const workspaceCanAutomate = (tenant) =>
+  !tenant || (tenant.deletion_state === 'none' && hasSubscriptionAccess(tenant));
 
 export async function forWorkspaceBatches(workspaces, visit) {
   for (let start = 0; start < workspaces.length; start += 4) {

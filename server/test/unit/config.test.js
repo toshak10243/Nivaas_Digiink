@@ -16,11 +16,15 @@ const validProductionEnv = {
 };
 
 function loadConfig(env) {
-  return spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(configUrl)})`], {
-    cwd: fileURLToPath(new URL('../..', import.meta.url)),
-    env,
-    encoding: 'utf8',
-  });
+  return spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import(${JSON.stringify(configUrl)})`],
+    {
+      cwd: fileURLToPath(new URL('../..', import.meta.url)),
+      env,
+      encoding: 'utf8',
+    },
+  );
 }
 
 test('production config loads with strong required secrets and HTTPS', () => {
@@ -41,13 +45,22 @@ test('production config refuses weak or missing required settings', () => {
   ];
   for (const [override, error] of cases) {
     const result = loadConfig({ ...validProductionEnv, ...override });
-    assert.notEqual(result.status, 0, `expected config to reject ${Object.keys(override).join(', ')}`);
+    assert.notEqual(
+      result.status,
+      0,
+      `expected config to reject ${Object.keys(override).join(', ')}`,
+    );
     assert.match(result.stderr, error);
   }
 });
 
 test('production allows WhatsApp to remain disabled without Meta credentials', () => {
-  const result = loadConfig({ ...validProductionEnv, WHATSAPP_WEBHOOK_ENABLED: 'false', META_APP_SECRET: '', META_VERIFY_TOKEN: '' });
+  const result = loadConfig({
+    ...validProductionEnv,
+    WHATSAPP_WEBHOOK_ENABLED: 'false',
+    META_APP_SECRET: '',
+    META_VERIFY_TOKEN: '',
+  });
   assert.equal(result.status, 0, result.stderr);
 });
 

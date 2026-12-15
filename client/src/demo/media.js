@@ -15,9 +15,18 @@ import fp4 from './media/fp-4bhk.png';
 import walkthrough from './media/walkthrough.mp4';
 
 export const SAMPLE = {
-  'saffron-exterior.jpg': saffronExterior, 'saffron-dusk.jpg': saffronDusk, 'aravali-exterior.jpg': aravaliExterior,
-  'aravali-siteplan.jpg': aravaliSiteplan, 'amenity-pool.jpg': amenityPool, 'interior-living.jpg': interiorLiving,
-  'interior-bedroom.jpg': interiorBedroom, 'sample-2bhk-living.png': sample2bhkLiving, 'sample-3bhk-living.png': sample3bhkLiving,
-  'fp-2bhk.png': fp2, 'fp-3bhk.png': fp3, 'fp-3bhk-corner.png': fp3c, 'fp-4bhk.png': fp4,
+  'saffron-exterior.jpg': saffronExterior,
+  'saffron-dusk.jpg': saffronDusk,
+  'aravali-exterior.jpg': aravaliExterior,
+  'aravali-siteplan.jpg': aravaliSiteplan,
+  'amenity-pool.jpg': amenityPool,
+  'interior-living.jpg': interiorLiving,
+  'interior-bedroom.jpg': interiorBedroom,
+  'sample-2bhk-living.png': sample2bhkLiving,
+  'sample-3bhk-living.png': sample3bhkLiving,
+  'fp-2bhk.png': fp2,
+  'fp-3bhk.png': fp3,
+  'fp-3bhk-corner.png': fp3c,
+  'fp-4bhk.png': fp4,
   'walkthrough.mp4': walkthrough,
 };

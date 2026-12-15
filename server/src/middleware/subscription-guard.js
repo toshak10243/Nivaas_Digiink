@@ -9,7 +9,11 @@ export function subscriptionGuard(req, res, next) {
   if (req.isSuperAdminPortal) return next();
 
   // Billing and Auth endpoints must always remain accessible so tenant can renew
-  if (req.path.startsWith('/billing') || req.path.startsWith('/auth') || req.path.startsWith('/health')) {
+  if (
+    req.path.startsWith('/billing') ||
+    req.path.startsWith('/auth') ||
+    req.path.startsWith('/health')
+  ) {
     return next();
   }
 
@@ -21,7 +25,8 @@ export function subscriptionGuard(req, res, next) {
   // Mutative actions (POST, PUT, PATCH, DELETE) are locked once subscription expires
   if (!hasSubscriptionAccess(tenant)) {
     return res.status(402).json({
-      error: 'Your subscription or free trial has expired. Please choose a plan and submit renewal proof to continue updating records.',
+      error:
+        'Your subscription or free trial has expired. Please choose a plan and submit renewal proof to continue updating records.',
       code: 'SUBSCRIPTION_EXPIRED',
       plan_type: tenant.plan_type,
       subscription_ends_at: tenant.subscription_ends_at,
@@ -30,4 +35,3 @@ export function subscriptionGuard(req, res, next) {
 
   next();
 }
-
