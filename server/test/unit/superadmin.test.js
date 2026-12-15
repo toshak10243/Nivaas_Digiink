@@ -11,12 +11,22 @@ const session = 'sa_' + 'a'.repeat(64);
 async function authenticate(authorization, query = {}) {
   const req = { get: () => authorization, query };
   const res = {
-    status(code) { this.code = code; return this; },
-    json(body) { this.body = body; return this; },
-    set() { return this; },
+    status(code) {
+      this.code = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+    set() {
+      return this;
+    },
   };
   let accepted = false;
-  await requireSuperAdmin(req, res, () => { accepted = true; });
+  await requireSuperAdmin(req, res, () => {
+    accepted = true;
+  });
   return { req, res, accepted };
 }
 
@@ -29,7 +39,7 @@ test('platform sessions require a platform bearer token and reject previous JWTs
   }
 });
 
-test('platform middleware resolves the account from the hashed session on every request', async t => {
+test('platform middleware resolves the account from the hashed session on every request', async (t) => {
   const admin = { id: 'fixture-id', email: 'platform@example.test', role: 'superadmin' };
   const lookup = t.mock.method(masterDb, 'one', async (_sql, [hash]) => {
     assert.equal(hash, createHash('sha256').update(session).digest('hex'));

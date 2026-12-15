@@ -41,7 +41,10 @@ export async function ensureDatabaseSchema(rawUrl = process.env.DATABASE_URL) {
       console.log(`Database "${dbName}" exists.`);
     }
   } catch (err) {
-    throw new Error(`Could not connect to PostgreSQL or ensure database "${dbName}": ${err.message}`, { cause: err });
+    throw new Error(
+      `Could not connect to PostgreSQL or ensure database "${dbName}": ${err.message}`,
+      { cause: err },
+    );
   } finally {
     await adminClient.end().catch(() => {});
   }

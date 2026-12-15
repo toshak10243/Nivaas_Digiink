@@ -18,7 +18,7 @@ let refreshPromise = null;
 
 const save = (t, r) => {
   token = t;
-  refreshToken = t ? (r || refreshToken) : null;
+  refreshToken = t ? r || refreshToken : null;
   try {
     if (t) {
       localStorage.setItem('nv_token', t);
@@ -42,7 +42,9 @@ const save = (t, r) => {
         sessionStorage.removeItem('nv_token');
         sessionStorage.removeItem('nv_refresh_token');
       }
-    } catch { /* private mode */ }
+    } catch {
+      /* private mode */
+    }
   }
 };
 
@@ -50,7 +52,10 @@ async function send(method, path, body, accessToken = token) {
   const isForm = body instanceof FormData;
   return fetch(path, {
     method,
-    headers: { ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}) },
+    headers: {
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}),
+    },
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   });
 }
@@ -90,7 +95,11 @@ async function req(method, path, body, responseType) {
     try {
       sessionStorage.setItem('nivaas_session_expired', 'Session expired. Please log in again.');
     } catch {}
-    window.dispatchEvent(new CustomEvent('nivaas:session-expired', { detail: { message: 'Session expired. Please log in again.' } }));
+    window.dispatchEvent(
+      new CustomEvent('nivaas:session-expired', {
+        detail: { message: 'Session expired. Please log in again.' },
+      }),
+    );
   }
   if (res.status === 204) return null;
   if (res.ok && responseType === 'blob') return res.blob();
@@ -113,12 +122,12 @@ export const realApi = {
     return r.user;
   },
   logout: () => save(null),
-  get: p => req('GET', p),
-  getBlob: p => req('GET', p, undefined, 'blob'),
+  get: (p) => req('GET', p),
+  getBlob: (p) => req('GET', p, undefined, 'blob'),
   post: (p, b) => req('POST', p, b),
   put: (p, b) => req('PUT', p, b),
   patch: (p, b) => req('PATCH', p, b),
-  del: p => req('DELETE', p),
-  media: url => url,
-  shareUrl: token => `${location.origin}/s/${token}`,
+  del: (p) => req('DELETE', p),
+  media: (url) => url,
+  shareUrl: (token) => `${location.origin}/s/${token}`,
 };

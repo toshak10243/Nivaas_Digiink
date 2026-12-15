@@ -10,7 +10,10 @@ async function openPage(page, route, title, navLabel) {
   if (navLabel) {
     const menu = page.getByRole('button', { name: 'Open navigation' });
     if (await menu.isVisible()) await menu.click();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: navLabel, exact: true }).click();
+    await page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('button', { name: navLabel, exact: true })
+      .click();
   } else {
     await page.goto(`/#/${route}`);
   }
@@ -22,7 +25,10 @@ test('builder admin reviews a home owner checklist and Finance loan', async ({ p
   await openPage(page, 'team', 'Team', 'Team');
   await page.getByRole('button', { name: /Home owners/ }).click();
   await expect(page.getByRole('button', { name: /checklist/i }).first()).toBeVisible();
-  await page.getByRole('button', { name: /checklist/i }).first().click();
+  await page
+    .getByRole('button', { name: /checklist/i })
+    .first()
+    .click();
   await expect(page.getByRole('heading', { name: 'Possession checklist' })).toBeVisible();
   await expect(page.getByText('Sale agreement', { exact: true })).toBeVisible();
   await expect(page.getByText('Registered deed', { exact: true })).toBeVisible();
@@ -38,26 +44,29 @@ test('admin enters payroll deductions and exports net pay', async ({ page }) => 
   await signIn(page, 'Builder admin');
   await openPage(page, 'hr', 'HR & Business', 'HR & Business');
   await expect(page.getByRole('heading', { name: /Payroll preview/ })).toBeVisible();
-  const payrollRows = page.getByRole('row').filter({ has:page.getByRole('button',{ name:'Deductions' }) });
+  const payrollRows = page
+    .getByRole('row')
+    .filter({ has: page.getByRole('button', { name: 'Deductions' }) });
   let payrollRow = payrollRows.first();
-  for (let index=0;index < await payrollRows.count();index++) {
+  for (let index = 0; index < (await payrollRows.count()); index++) {
     const candidate = payrollRows.nth(index);
-    if (Number((await candidate.locator('td').nth(1).innerText()).replace(/[^\d.]/g,'')) > 100) {
-      payrollRow = candidate;break;
+    if (Number((await candidate.locator('td').nth(1).innerText()).replace(/[^\d.]/g, '')) > 100) {
+      payrollRow = candidate;
+      break;
     }
   }
   const before = await payrollRow.locator('td').nth(6).innerText();
-  await payrollRow.getByRole('button',{ name:'Deductions' }).click();
+  await payrollRow.getByRole('button', { name: 'Deductions' }).click();
   await page.locator('#deduction-pf').fill('100');
-  await page.getByRole('button',{ name:'Save deductions' }).click();
+  await page.getByRole('button', { name: 'Save deductions' }).click();
   await expect(payrollRow.locator('td').nth(5)).toContainText('100');
   await expect(payrollRow.locator('td').nth(6)).not.toHaveText(before);
-  await payrollRow.getByRole('button',{ name:'Deductions' }).click();
-  await expect(page.getByRole('heading',{ name:'Change history' })).toBeVisible();
+  await payrollRow.getByRole('button', { name: 'Deductions' }).click();
+  await expect(page.getByRole('heading', { name: 'Change history' })).toBeVisible();
   await expect(page.getByText(/PF ₹100/)).toBeVisible();
-  await page.getByRole('button',{ name:'Cancel' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button',{ name:'Export payroll CSV' }).click();
+  await page.getByRole('button', { name: 'Export payroll CSV' }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(/^nivaas-payroll-\d{4}-\d{2}\.csv$/);
 });
@@ -98,7 +107,11 @@ test('EMI customer sees schedule, balance and a receipt', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'My EMIs' })).toBeVisible();
   await expect(page.getByText('Financed principal', { exact: true })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Due date' })).toBeVisible();
-  await page.locator('.card-b').getByRole('button', { name: /Receipt/ }).first().click();
+  await page
+    .locator('.card-b')
+    .getByRole('button', { name: /Receipt/ })
+    .first()
+    .click();
   await expect(page.getByRole('heading', { name: /Finance receipt/ })).toBeVisible();
   await expect(page.getByText('Applied to EMIs')).toBeVisible();
 });
@@ -106,19 +119,19 @@ test('EMI customer sees schedule, balance and a receipt', async ({ page }) => {
 test('admin reverses a receipt and the EMI customer sees the correction', async ({ page }) => {
   await signIn(page, 'Builder admin');
   await openPage(page, 'finance', 'Finance', 'Finance');
-  await page.getByRole('button', { name:'Open',exact:true }).first().click();
-  const loan = page.getByRole('dialog', { name:/Finance customer|·/ }).first();
-  await expect(page.getByRole('heading', { name:'Payment ledger' })).toBeVisible();
-  await page.getByRole('button', { name:'Reverse',exact:true }).click();
-  const reversal = page.getByRole('dialog', { name:'Reverse finance receipt' });
+  await page.getByRole('button', { name: 'Open', exact: true }).first().click();
+  const loan = page.getByRole('dialog', { name: /Finance customer|·/ }).first();
+  await expect(page.getByRole('heading', { name: 'Payment ledger' })).toBeVisible();
+  await page.getByRole('button', { name: 'Reverse', exact: true }).click();
+  const reversal = page.getByRole('dialog', { name: 'Reverse finance receipt' });
   await reversal.getByLabel('Reason for reversal').fill('Duplicate bank entry in test');
-  await reversal.getByRole('button', { name:'Reverse receipt' }).click();
+  await reversal.getByRole('button', { name: 'Reverse receipt' }).click();
   await expect(page.getByText('Duplicate bank entry in test')).toBeVisible();
-  await loan.getByRole('button', { name:'Done' }).click();
-  await page.getByRole('button', { name:'Open profile menu' }).click();
+  await loan.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Open profile menu' }).click();
   await page.locator('.profile-role-switch select').selectOption('customer');
   await openPage(page, 'finance-portal', 'My EMIs', 'My EMIs');
-  await expect(page.getByRole('button', { name:/Reversed/ })).toBeVisible();
-  await page.getByRole('button', { name:/Reversed/ }).click();
+  await expect(page.getByRole('button', { name: /Reversed/ })).toBeVisible();
+  await page.getByRole('button', { name: /Reversed/ }).click();
   await expect(page.getByText('Duplicate bank entry in test')).toBeVisible();
 });

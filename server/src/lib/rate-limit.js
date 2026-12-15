@@ -2,7 +2,12 @@ const windows = new Map();
 
 // Lightweight per-process limiter for public endpoints. In a multi-instance
 // deployment, move this state to a shared store such as Redis.
-export function rateLimit({ windowMs, limit, key = req => req.ip, message = 'Too many requests. Please try again later.' }) {
+export function rateLimit({
+  windowMs,
+  limit,
+  key = (req) => req.ip,
+  message = 'Too many requests. Please try again later.',
+}) {
   return (req, res, next) => {
     const now = Date.now();
     const id = key(req);

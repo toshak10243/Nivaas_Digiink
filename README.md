@@ -16,14 +16,14 @@ Nivaas is a real estate CRM for builders and sales teams. It connects projects, 
 
 ## Roles
 
-| Role | Main access |
-| --- | --- |
-| Builder admin | Company settings, projects, inventory, team, all leads and sales records, integrations, and reports |
-| Sales agent | Assigned leads, visits, inventory, bookings, chats, and personal earnings |
-| Broker | Broker-owned leads, inventory, sharing, and commission records; customer phone numbers are masked |
-| Maintenance | After-sales tickets, assignments, comments, and ticket status |
-| Customer | Own booking, payments, project updates, and service tickets |
-| Platform super admin | Tenant and subscription administration on SaaS deployments |
+| Role                 | Main access                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| Builder admin        | Company settings, projects, inventory, team, all leads and sales records, integrations, and reports |
+| Sales agent          | Assigned leads, visits, inventory, bookings, chats, and personal earnings                           |
+| Broker               | Broker-owned leads, inventory, sharing, and commission records; customer phone numbers are masked   |
+| Maintenance          | After-sales tickets, assignments, comments, and ticket status                                       |
+| Customer             | Own booking, payments, project updates, and service tickets                                         |
+| Platform super admin | Tenant and subscription administration on SaaS deployments                                          |
 
 ## Technology
 
@@ -93,13 +93,13 @@ Demo mode uses sample data in the browser. Changes are not stored in PostgreSQL.
 
 After running `npm run db:seed`, these development-only accounts are available:
 
-| Role | Email | Password |
-| --- | --- | --- |
-| Admin | `admin@sgdevelopers.in` | `nivaas123` |
-| Sales | `rohit@sgdevelopers.in` | `nivaas123` |
-| Broker | `rajesh@sharmarealty.in` | `nivaas123` |
-| Maintenance | `ajay@sgdevelopers.in` | `nivaas123` |
-| Customer | `ramesh.gupta@gmail.com` | `home1234` |
+| Role        | Email                    | Password    |
+| ----------- | ------------------------ | ----------- |
+| Admin       | `admin@sgdevelopers.in`  | `nivaas123` |
+| Sales       | `rohit@sgdevelopers.in`  | `nivaas123` |
+| Broker      | `rajesh@sharmarealty.in` | `nivaas123` |
+| Maintenance | `ajay@sgdevelopers.in`   | `nivaas123` |
+| Customer    | `ramesh.gupta@gmail.com` | `home1234`  |
 
 Never use sample accounts or passwords in a live environment. To set up a new company, use **First time? Set up your company** on the login page instead of loading sample data.
 
@@ -107,21 +107,21 @@ Never use sample accounts or passwords in a live environment. To set up a new co
 
 The complete variable list and defaults are documented in [`server/.env.example`](server/.env.example). Common settings include:
 
-| Variable | Purpose |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL URL for the tenant/application database |
-| `PORT` | API port; defaults to `4100` |
-| `PUBLIC_URL` | Public base URL used in links and webhook setup |
-| `BASE_DOMAIN` | Base hostname used to build and resolve tenant subdomains |
-| `JWT_SECRET` | Secret used to sign authentication tokens |
-| `FINANCE_DATA_KEY` | Separate stable secret (32+ characters) for encrypted Finance identity and bank details; required to register finance customers in production |
-| `UPLOAD_DIR` | Upload storage directory |
-| `GEMINI_API_KEY` | Optional Gemini AI integration |
-| `WHATSAPP_WEBHOOK_ENABLED` | Enable Meta inbound webhooks; defaults to `false` |
-| `META_APP_SECRET` and `META_VERIFY_TOKEN` | Required with strong values when WhatsApp webhooks are enabled |
-| `WA_INTRO_TEMPLATE` and `WA_TEMPLATE_LANG` | Approved WhatsApp introduction template settings |
-| `WA_EMI_REMINDER_TEMPLATE`, `WA_EMI_OVERDUE_TEMPLATE`, `WA_EMI_TEMPLATE_LANG` | Approved four-parameter WhatsApp templates for EMI reminders and overdue notices |
-| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Transactional email settings, including Finance EMI reminders; missing settings leave EMI emails failed and retryable |
+| Variable                                                                      | Purpose                                                                                                                                       |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                                                | PostgreSQL URL for the tenant/application database                                                                                            |
+| `PORT`                                                                        | API port; defaults to `4100`                                                                                                                  |
+| `PUBLIC_URL`                                                                  | Public base URL used in links and webhook setup                                                                                               |
+| `BASE_DOMAIN`                                                                 | Base hostname used to build and resolve tenant subdomains                                                                                     |
+| `JWT_SECRET`                                                                  | Secret used to sign authentication tokens                                                                                                     |
+| `FINANCE_DATA_KEY`                                                            | Separate stable secret (32+ characters) for encrypted Finance identity and bank details; required to register finance customers in production |
+| `UPLOAD_DIR`                                                                  | Upload storage directory                                                                                                                      |
+| `GEMINI_API_KEY`                                                              | Optional Gemini AI integration                                                                                                                |
+| `WHATSAPP_WEBHOOK_ENABLED`                                                    | Enable Meta inbound webhooks; defaults to `false`                                                                                             |
+| `META_APP_SECRET` and `META_VERIFY_TOKEN`                                     | Required with strong values when WhatsApp webhooks are enabled                                                                                |
+| `WA_INTRO_TEMPLATE` and `WA_TEMPLATE_LANG`                                    | Approved WhatsApp introduction template settings                                                                                              |
+| `WA_EMI_REMINDER_TEMPLATE`, `WA_EMI_OVERDUE_TEMPLATE`, `WA_EMI_TEMPLATE_LANG` | Approved four-parameter WhatsApp templates for EMI reminders and overdue notices                                                              |
+| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`                            | Transactional email settings, including Finance EMI reminders; missing settings leave EMI emails failed and retryable                         |
 
 Use strong unique secrets in deployed environments. Do not commit `.env` files or provider credentials.
 
@@ -203,6 +203,7 @@ A Docker Compose deployment is provided in `docker-compose.yml`:
    ```
 
    It checks production secrets, HTTPS/domain settings, optional WhatsApp webhook credentials, and Docker Compose configuration without printing secret values.
+
 4. Start the application with:
 
    ```bash

@@ -7,18 +7,24 @@ dotenv.config({ path: '.env' });
 
 const sourceUrl = process.env.DATABASE_URL;
 if (!sourceUrl) {
-  console.error('Set DATABASE_URL in server/.env to a local PostgreSQL server before running local integration tests.');
+  console.error(
+    'Set DATABASE_URL in server/.env to a local PostgreSQL server before running local integration tests.',
+  );
   process.exit(2);
 }
 
 let parsedSource;
-try { parsedSource = new URL(sourceUrl); } catch {
+try {
+  parsedSource = new URL(sourceUrl);
+} catch {
   console.error('DATABASE_URL must be a valid PostgreSQL connection URL.');
   process.exit(2);
 }
 const localHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 if (!localHosts.has(parsedSource.hostname)) {
-  console.error('The temporary integration database runner only connects to local PostgreSQL hosts.');
+  console.error(
+    'The temporary integration database runner only connects to local PostgreSQL hosts.',
+  );
   process.exit(2);
 }
 
@@ -59,8 +65,13 @@ try {
     }
     const saas = spawnSync(process.execPath, ['--test', 'test/saas-integration.test.js'], {
       stdio: 'inherit',
-      env: { ...process.env, TEST_SAAS_ACCEPTANCE: acceptance ? '1' : '0',
-        TEST_SAAS_MASTER_URL: urls[0], TEST_SAAS_A_URL: urls[1], TEST_SAAS_B_URL: urls[2] },
+      env: {
+        ...process.env,
+        TEST_SAAS_ACCEPTANCE: acceptance ? '1' : '0',
+        TEST_SAAS_MASTER_URL: urls[0],
+        TEST_SAAS_A_URL: urls[1],
+        TEST_SAAS_B_URL: urls[2],
+      },
     });
     exitCode = saas.status ?? 1;
     if (saas.error) throw saas.error;
@@ -71,7 +82,10 @@ try {
 } finally {
   for (const name of created.reverse()) {
     try {
-      await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', [name]);
+      await admin.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+        [name],
+      );
       await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
     } catch (error) {
       console.error(`Could not remove temporary integration database ${name}: ${error.message}`);

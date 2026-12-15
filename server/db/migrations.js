@@ -5,7 +5,10 @@ import { config } from '../src/config.js';
 
 function legacyUploadFilename(url, orgId) {
   if (typeof url !== 'string') return null;
-  const match = /^\/uploads\/([0-9a-f-]{36})\/([0-9a-f-]{36}\.(?:jpg|png|webp|gif|heic|mp4|mov|webm|pdf))$/i.exec(url);
+  const match =
+    /^\/uploads\/([0-9a-f-]{36})\/([0-9a-f-]{36}\.(?:jpg|png|webp|gif|heic|mp4|mov|webm|pdf))$/i.exec(
+      url,
+    );
   return match && match[1] === orgId ? match[2] : null;
 }
 
@@ -24,7 +27,9 @@ async function movePrivateFile(orgId, filename) {
 }
 
 async function privatizeLegacyUploads(db) {
-  const ticketFiles = await db.query(`SELECT f.id, f.url, t.org_id FROM ticket_files f JOIN tickets t ON t.id = f.ticket_id WHERE f.url LIKE '/uploads/%'`);
+  const ticketFiles = await db.query(
+    `SELECT f.id, f.url, t.org_id FROM ticket_files f JOIN tickets t ON t.id = f.ticket_id WHERE f.url LIKE '/uploads/%'`,
+  );
   for (const row of ticketFiles.rows) {
     const filename = legacyUploadFilename(row.url, row.org_id);
     if (!filename) continue;
@@ -32,14 +37,19 @@ async function privatizeLegacyUploads(db) {
     await db.query('UPDATE ticket_files SET url = $2 WHERE id = $1', [row.id, key]);
   }
 
-  const users = await db.query(`SELECT id, org_id, profile FROM users WHERE profile ? 'avatar_url'`);
+  const users = await db.query(
+    `SELECT id, org_id, profile FROM users WHERE profile ? 'avatar_url'`,
+  );
   for (const user of users.rows) {
     const filename = legacyUploadFilename(user.profile?.avatar_url, user.org_id);
     if (!filename) continue;
     const avatarPath = await movePrivateFile(user.org_id, filename);
     const profile = { ...user.profile, avatar_path: avatarPath };
     delete profile.avatar_url;
-    await db.query('UPDATE users SET profile = $2 WHERE id = $1', [user.id, JSON.stringify(profile)]);
+    await db.query('UPDATE users SET profile = $2 WHERE id = $1', [
+      user.id,
+      JSON.stringify(profile),
+    ]);
   }
 }
 
@@ -313,22 +323,38 @@ export async function runMigrations(db = pool) {
       FOR EACH ROW EXECUTE FUNCTION preserve_lead_number();
   `);
   await db.query('DROP TRIGGER IF EXISTS bookings_lead_immutable ON bookings');
-  const unlinked = await db.query(`SELECT b.id, b.org_id, b.unit_id, c.name, c.phone, c.email, u.project_id
+  const unlinked =
+    await db.query(`SELECT b.id, b.org_id, b.unit_id, c.name, c.phone, c.email, u.project_id
     FROM bookings b JOIN units u ON u.id = b.unit_id LEFT JOIN users c ON c.id = b.customer_id
     WHERE b.lead_id IS NULL ORDER BY b.created_at, b.id`);
   for (const booking of unlinked.rows) {
-    const linked = booking.phone ? await db.query(`SELECT id FROM leads
+    const linked = booking.phone
+      ? await db.query(
+          `SELECT id FROM leads
       WHERE org_id = $1 AND phone = $2 AND (project_id = $3 OR project_id IS NULL)
       ORDER BY CASE WHEN project_id = $3 THEN 0 ELSE 1 END, created_at LIMIT 1`,
-    [booking.org_id, booking.phone, booking.project_id]) : { rows: [] };
+          [booking.org_id, booking.phone, booking.project_id],
+        )
+      : { rows: [] };
     let leadId = linked.rows[0]?.id;
     if (!leadId) {
-      const created = await db.query(`INSERT INTO leads (org_id, project_id, unit_id, name, phone, email, source, stage)
+      const created = await db.query(
+        `INSERT INTO leads (org_id, project_id, unit_id, name, phone, email, source, stage)
         VALUES ($1,$2,$3,$4,NULL,$5,'walk_in','booked') RETURNING id`,
-      [booking.org_id, booking.project_id, booking.unit_id, booking.name || 'Buyer', booking.email]);
+        [
+          booking.org_id,
+          booking.project_id,
+          booking.unit_id,
+          booking.name || 'Buyer',
+          booking.email,
+        ],
+      );
       leadId = created.rows[0].id;
     }
-    await db.query(`UPDATE bookings SET lead_id = $2 WHERE id = $1 AND lead_id IS NULL`, [booking.id, leadId]);
+    await db.query(`UPDATE bookings SET lead_id = $2 WHERE id = $1 AND lead_id IS NULL`, [
+      booking.id,
+      leadId,
+    ]);
   }
   await db.query(`
     ALTER TABLE bookings ALTER COLUMN lead_id SET NOT NULL;
@@ -735,9 +761,8 @@ export async function runMigrations(db = pool) {
 if (process.argv[1]?.endsWith('migrations.js')) {
   runMigrations()
     .then(() => process.exit(0))
-    .catch(err => {
+    .catch((err) => {
       console.error('Migration error:', err.message);
       process.exit(1);
     });
 }
-

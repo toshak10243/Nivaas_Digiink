@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from '../config.js';
 
 // Parse Postgres numeric (OID 1700) to JS number
-pg.types.setTypeParser(1700, v => (v === null ? null : Number(v)));
+pg.types.setTypeParser(1700, (v) => (v === null ? null : Number(v)));
 
 // AsyncLocalStorage keeps tenant connection context across asynchronous execution chains
 export const tenantStorage = new AsyncLocalStorage();
@@ -83,7 +83,7 @@ class TenantPoolManager {
       statement_timeout: 15000,
     });
 
-    pool.on('error', err => {
+    pool.on('error', (err) => {
       console.error(`[tenant-pool] Pool error for database ${dbName}:`, err.message);
     });
 
@@ -156,7 +156,7 @@ export function getActivePool() {
 export function runWithTenant(tenantContext, callback) {
   const pool = tenantContext?.db_name
     ? tenantPoolManager.getPool(tenantContext.db_name)
-    : (tenantContext?.pool || defaultPool);
+    : tenantContext?.pool || defaultPool;
 
   return tenantStorage.run({ tenant: tenantContext, pool }, callback);
 }
@@ -171,6 +171,7 @@ export const masterDb = {
   oneOrNone: async (text, params) => (await masterPool.query(text, params)).rows[0] || null,
   many: async (text, params) => (await masterPool.query(text, params)).rows,
   manyOrNone: async (text, params) => (await masterPool.query(text, params)).rows,
-  none: async (text, params) => { await masterPool.query(text, params); },
+  none: async (text, params) => {
+    await masterPool.query(text, params);
+  },
 };
-

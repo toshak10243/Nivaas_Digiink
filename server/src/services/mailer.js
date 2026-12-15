@@ -24,11 +24,23 @@ function getTransporter() {
 export async function sendEmail({ to, subject, html, text }) {
   const mail = getTransporter();
   if (!mail) {
-    console.log(`\n================== [MAILER (SMTP NOT CONFIGURED - CONSOLE PREVIEW)] ==================`);
+    console.log(
+      `\n================== [MAILER (SMTP NOT CONFIGURED - CONSOLE PREVIEW)] ==================`,
+    );
     console.log(`To: ${to}`);
     console.log(`Subject: ${subject}`);
-    console.log(`Text:\n${text || html?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`);
-    console.log(`====================================================================================\n`);
+    console.log(
+      `Text:\n${
+        text ||
+        html
+          ?.replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      }`,
+    );
+    console.log(
+      `====================================================================================\n`,
+    );
     return { ok: true, simulated: true };
   }
 
@@ -37,7 +49,12 @@ export async function sendEmail({ to, subject, html, text }) {
       from: config.smtp.from,
       to,
       subject,
-      text: text || html?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      text:
+        text ||
+        html
+          ?.replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
       html,
     });
     console.log(`[mailer] Email sent successfully to ${to} (MessageId: ${info.messageId})`);
@@ -51,11 +68,22 @@ export async function sendEmail({ to, subject, html, text }) {
 /**
  * Sends a welcome email to a new builder/tenant with subdomain URL & credentials.
  */
-export async function sendTenantWelcomeEmail({ email, name, subdomain, tempPassword, planType = 'trial', trialEndsAt }) {
+export async function sendTenantWelcomeEmail({
+  email,
+  name,
+  subdomain,
+  tempPassword,
+  planType = 'trial',
+  trialEndsAt,
+}) {
   const loginUrl = `https://${subdomain}.${config.baseDomain}`;
-  const expiryFormatted = trialEndsAt ? new Date(trialEndsAt).toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric'
-  }) : 'Lifetime Access';
+  const expiryFormatted = trialEndsAt
+    ? new Date(trialEndsAt).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : 'Lifetime Access';
 
   const planLabels = {
     starter: 'Starter Tier (Monthly)',
@@ -69,7 +97,9 @@ export async function sendTenantWelcomeEmail({ email, name, subdomain, tempPassw
   };
   const planBadge = planLabels[planType] || `${String(planType).toUpperCase()} Plan`;
   const isLifetime = planType === 'enterprise' || planType === 'lifetime';
-  const clientCode = String(subdomain || '').toUpperCase().slice(0, 12);
+  const clientCode = String(subdomain || '')
+    .toUpperCase()
+    .slice(0, 12);
 
   const subject = `Welcome to Nivaas — Your ${name} Real Estate CRM is Ready!`;
 
@@ -179,10 +209,18 @@ export async function sendTenantWelcomeEmail({ email, name, subdomain, tempPassw
 /**
  * Sends a confirmation email when super-admin approves a payment proof.
  */
-export async function sendPaymentApprovedEmail({ email, name, planType, newExpiryDate, subdomain }) {
+export async function sendPaymentApprovedEmail({
+  email,
+  name,
+  planType,
+  newExpiryDate,
+  subdomain,
+}) {
   const loginUrl = `https://${subdomain}.${config.baseDomain}`;
   const expiryFormatted = new Date(newExpiryDate).toLocaleDateString('en-IN', {
-    day: 'numeric', month: 'short', year: 'numeric'
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
   });
 
   const subject = `Payment Approved — Your Nivaas Subscription is now Active!`;
@@ -205,4 +243,3 @@ export async function sendPaymentApprovedEmail({ email, name, planType, newExpir
 
   return sendEmail({ to: email, subject, html });
 }
-

@@ -9,10 +9,18 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 export default defineConfig(({ mode }) => ({
   plugins: [react(), ...(mode === 'demo' ? [viteSingleFile()] : [])],
   define: { __DEMO__: JSON.stringify(mode === 'demo') },
-  build: { outDir: mode === 'demo' ? 'dist-demo' : 'dist', assetsInlineLimit: mode === 'demo' ? 100_000_000 : 4096 },
+  build: {
+    outDir: mode === 'demo' ? 'dist-demo' : 'dist',
+    assetsInlineLimit: mode === 'demo' ? 100_000_000 : 4096,
+  },
   server: {
     port: 5180,
     fs: { allow: ['..'] },
-    proxy: Object.fromEntries(['/api', '/auth', '/p', '/uploads', '/private-files'].map(p => [p, 'http://localhost:4100'])),
+    proxy: Object.fromEntries(
+      ['/api', '/auth', '/p', '/uploads', '/private-files'].map((p) => [
+        p,
+        'http://localhost:4100',
+      ]),
+    ),
   },
 }));
