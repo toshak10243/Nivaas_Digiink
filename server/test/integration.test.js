@@ -1480,7 +1480,7 @@ test('HR reuses Team staff and records attendance, salary cost and immutable app
   assert.equal((await api(`/api/hr/attendance/${id}/${before.data.today}`, { token: tokens.admin, method: 'PUT', body: { status: 'present' } })).response.status, 409);
 });
 
-test('staff leave requests need admin approval and payroll uses attendance without deductions', async () => {
+test('staff leave requests need admin approval and payroll calculates net pay', async () => {
   const day = new Date(Date.now()+330*60_000).toISOString().slice(0,10);
   const tomorrow = new Date(Date.now()+330*60_000+86400000).toISOString().slice(0,10);
   const later = new Date(Date.now()+330*60_000+2*86400000).toISOString().slice(0,10);
@@ -1522,6 +1522,29 @@ test('staff leave requests need admin approval and payroll uses attendance witho
   assert.ok(employee.leave_days >= 1);
   assert.equal(Number(employee.current_monthly_salary),Number((await fixturePool.query('SELECT profile->>\'salary\' AS salary FROM users WHERE id=$1',[employee.id])).rows[0].salary || 0));
   assert.equal((await api(`/api/hr/payroll?month=${day.slice(0,7)}`, { token:tokens.salesOne })).response.status,403);
+  const payrollMonth = day.slice(0,7);
+  const deductionPath = `/api/hr/payroll/${payrollMonth}/${employee.id}/deductions`;
+  const deductionInput = { pf:1200,esi:0,professional_tax:200,tds:300,other:50,note:'Staff advance recovery' };
+  assert.equal((await api(deductionPath,{ token:tokens.salesOne,method:'POST',body:deductionInput })).response.status,403);
+  assert.equal((await api(deductionPath,{ token:tokens.admin,method:'POST',body:{ ...deductionInput,note:'' } })).response.status,400);
+  assert.equal((await api(deductionPath,{ token:tokens.admin,method:'POST',body:{ ...deductionInput,pf:-1 } })).response.status,400);
+  const savedDeductions = await api(deductionPath,{ token:tokens.admin,method:'POST',body:deductionInput });
+  assert.equal(savedDeductions.response.status,201,JSON.stringify(savedDeductions.data));
+  const calculated = (await api(`/api/hr/payroll?month=${payrollMonth}`,{ token:tokens.admin })).data.rows.find(row => row.id === employee.id);
+  assert.equal(Number(calculated.manual_deductions),1750);
+  assert.equal(Number(calculated.net_pay),Number(calculated.gross_pay)-1750);
+  assert.equal(Number(calculated.total_deductions),Number(calculated.attendance_deduction)+1750);
+  assert.equal(calculated.deduction_revision_id,savedDeductions.data.id);
+  assert.equal((await api(deductionPath,{ token:tokens.salesOne })).response.status,403);
+  const correction = await api(deductionPath,{ token:tokens.admin,method:'POST',body:{ ...deductionInput,pf:1000 } });
+  assert.equal(correction.response.status,201);
+  const revisions = (await api(deductionPath,{ token:tokens.admin })).data;
+  assert.equal(revisions.length,2);
+  assert.equal(Number(revisions[0].pf),1000);
+  assert.equal(Number(revisions[1].pf),1200);
+  assert.equal((await api(deductionPath,{ token:tokens.admin,method:'POST',body:{ ...deductionInput,pf:0.29 } })).response.status,201);
+  assert.equal((await api(deductionPath,{ token:tokens.admin,method:'POST',body:{ ...deductionInput,pf:0.291 } })).response.status,400);
+  await assert.rejects(fixturePool.query('DELETE FROM hr_payroll_deductions WHERE id=$1',[savedDeductions.data.id]),/read-only/i);
 });
 
 test('HR migration backfills older salary history and is safe to rerun', async () => {

@@ -18,11 +18,14 @@ export default function HRBusiness({ me, say, go }) {
   const [edit, setEdit] = useState(null);
   const [appraise, setAppraise] = useState(null);
   const [historyPerson, setHistoryPerson] = useState(null);
+  const [deductionPerson,setDeductionPerson] = useState(null);
   const [busy, setBusy] = useState(null);
   const [data, reload] = useLoad(() => api.get('/api/hr'), []);
   const [attendance, reloadAttendance] = useLoad(() => api.get(`/api/hr/attendance?month=${month}`), [month]);
+  const [payroll,reloadPayroll] = useLoad(() => canEdit ? api.get(`/api/hr/payroll?month=${payrollMonth}`) : Promise.resolve(null),[payrollMonth,canEdit]);
   const exportPayroll = async () => { try {
     const report = await api.get(`/api/hr/payroll?month=${payrollMonth}`);
+    if (report.rows.some(row => row.payroll_review_required)) throw new Error('Resolve deductions greater than gross pay before exporting payroll');
     const blob = new Blob([payrollCsv(report)],{ type:'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');anchor.href=url;anchor.download=`nivaas-payroll-${payrollMonth}.csv`;anchor.click();
@@ -53,7 +56,11 @@ export default function HRBusiness({ me, say, go }) {
       <div className="card" style={{ padding: 18 }}><small className="muted">Present today</small><h2>{data.summary.present_today}</h2></div>
       <div className="card" style={{ padding: 18 }}><small className="muted">Monthly salary cost</small><h2>{inr(data.summary.monthly_salary)}</h2></div>
     </div>
-    {canEdit && <p className="note" style={{ marginBottom:20 }}>Payroll export lists current monthly base salary and recorded attendance for the selected month. It does not calculate deductions or net pay.</p>}
+    {canEdit && <><p className="note" style={{ marginBottom:20 }}>Payroll uses current monthly salary, divided by calendar days. Absent days, half days, unpaid leave and days before joining reduce pay. Approved paid leave and unmarked days do not. Enter PF, ESI, professional tax and TDS amounts manually.</p>
+      <div className="card" style={{ marginBottom:20 }}><div className="card-h"><h3>Payroll preview · {payrollMonth}</h3><span className="muted">Current salary basis</span></div>
+        {!payroll ? <Loading /> : <div className="tablewrap"><table><thead><tr><th>Person</th><th>Base salary</th><th>Unpaid days</th><th>Attendance deduction</th><th>Gross pay</th><th>Other deductions</th><th>Net pay</th><th /></tr></thead><tbody>
+          {payroll.rows.map(row => <tr key={row.id}><td><b>{row.name}</b></td><td className="num">{inr(row.current_monthly_salary)}</td><td className="num">{row.unpaid_days}</td><td className="num">{inr(row.attendance_deduction)}</td><td className="num">{inr(row.gross_pay)}</td><td className="num">{inr(row.manual_deductions)}</td><td className="num"><b>{inr(row.net_pay)}</b>{row.payroll_review_required && <div className="muted">Review deductions</div>}</td><td><button className="btn sm" onClick={() => setDeductionPerson(row)}>Deductions</button></td></tr>)}
+        </tbody></table></div>}</div></>}
     <div className="card" style={{ marginBottom: 20 }}><div className="card-h"><h3>All staff</h3><span className="muted">{staff.length} accounts · {data.summary.people} active</span></div>
       {staff.length === 0 ? <Empty icon="users" title="No staff yet" /> : <div className="tablewrap"><table><thead><tr>
         <th>Name</th><th>Role / department</th><th>Joining date</th><th>Phone</th><th>Current salary</th><th>Last appraisal</th><th>Status</th><th />
@@ -88,7 +95,29 @@ export default function HRBusiness({ me, say, go }) {
     {edit && <StaffModal user={edit} say={say} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
     {appraise && <AppraisalModal user={appraise} say={say} onClose={() => setAppraise(null)} onSaved={() => { setAppraise(null); reload(); }} />}
     {historyPerson && <HistoryModal user={historyPerson} onClose={() => setHistoryPerson(null)} />}
+    {deductionPerson && <DeductionModal row={deductionPerson} month={payrollMonth} say={say}
+      onClose={() => setDeductionPerson(null)} onSaved={() => { setDeductionPerson(null);reloadPayroll(); }} />}
   </div>;
+}
+
+function DeductionModal({ row,month,say,onClose,onSaved }) {
+  const fields = [['pf','PF'],['esi','ESI'],['professional_tax','Professional tax'],['tds','TDS'],['other','Other']];
+  const [values,setValues] = useState(Object.fromEntries(fields.map(([key]) => [key,String(row[`${key}_deduction`] || 0)])));
+  const [note,setNote] = useState(row.deduction_note || '');
+  const [history] = useLoad(() => api.get(`/api/hr/payroll/${month}/${row.id}/deductions`),[month,row.id]);
+  const [busy,setBusy] = useState(false);
+  const save = async () => { setBusy(true);try {
+    await api.post(`/api/hr/payroll/${month}/${row.id}/deductions`,{
+      ...Object.fromEntries(fields.map(([key]) => [key,Number(values[key])])),note });
+    say('Payroll deductions saved');onSaved();
+  } catch(error) { say(error.message);setBusy(false); } };
+  return <Modal title={`Payroll deductions · ${row.name}`} onClose={onClose} footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn sun" disabled={busy || fields.some(([key]) => !Number.isFinite(Number(values[key])) || Number(values[key]) < 0)} onClick={save}>Save deductions</button></>}>
+    <p>Month: <b>{month}</b> · Gross pay before manual deductions: <b>{inr(row.gross_pay)}</b></p>
+    <div style={{ display:'flex',gap:12,flexWrap:'wrap' }}>{fields.map(([key,label]) => <Field key={key} label={`${label} (₹)`} id={`deduction-${key}`}><input id={`deduction-${key}`} className="input" type="number" min="0" step="0.01" value={values[key]} onChange={event => setValues(current => ({ ...current,[key]:event.target.value }))} /></Field>)}</div>
+    <Field label="Note (required for Other)" id="deduction-note"><textarea id="deduction-note" className="input" rows="2" value={note} onChange={event => setNote(event.target.value)} /></Field>
+    <h4>Change history</h4>
+    {!history ? <Loading /> : !history.length ? <p className="muted">No deductions entered for this month.</p> : <div className="list">{history.map(item => <div key={item.id} className="lrow" style={{ display:'block' }}><b>{item.changed_by_name}</b> · {new Date(item.created_at).toLocaleString('en-IN')}<div className="muted">PF {inr(item.pf)}, ESI {inr(item.esi)}, professional tax {inr(item.professional_tax)}, TDS {inr(item.tds)}, other {inr(item.other)}{item.note ? ` · ${item.note}` : ''}</div></div>)}</div>}
+  </Modal>;
 }
 
 function LeaveApprovals({ say,onChanged }) {

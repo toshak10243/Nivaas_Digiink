@@ -449,6 +449,25 @@ export async function runMigrations(db = pool) {
     );
     CREATE INDEX IF NOT EXISTS hr_attendance_org_day ON hr_attendance(org_id,day);
     ALTER TABLE hr_attendance ADD COLUMN IF NOT EXISTS leave_request_id uuid REFERENCES hr_leave_requests(id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS hr_payroll_deductions (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      month date NOT NULL CHECK (EXTRACT(DAY FROM month) = 1),
+      pf numeric(14,2) NOT NULL DEFAULT 0 CHECK (pf >= 0),
+      esi numeric(14,2) NOT NULL DEFAULT 0 CHECK (esi >= 0),
+      professional_tax numeric(14,2) NOT NULL DEFAULT 0 CHECK (professional_tax >= 0),
+      tds numeric(14,2) NOT NULL DEFAULT 0 CHECK (tds >= 0),
+      other numeric(14,2) NOT NULL DEFAULT 0 CHECK (other >= 0),
+      note text,
+      changed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      changed_by_name text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS hr_payroll_deductions_month ON hr_payroll_deductions(org_id,month,user_id,created_at DESC);
+    DROP TRIGGER IF EXISTS hr_payroll_deductions_immutable ON hr_payroll_deductions;
+    CREATE TRIGGER hr_payroll_deductions_immutable BEFORE UPDATE OR DELETE ON hr_payroll_deductions
+      FOR EACH ROW EXECUTE FUNCTION prevent_team_history_changes();
     CREATE TABLE IF NOT EXISTS hr_appraisals (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
