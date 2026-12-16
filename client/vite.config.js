@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: 5180,
     fs: { allow: ['..'] },
+    watch: { ignored: ['**/playwright-report/**', '**/test-results/**'] },
     proxy: Object.fromEntries(
       ['/api', '/auth', '/p', '/uploads', '/private-files'].map((p) => [
         p,

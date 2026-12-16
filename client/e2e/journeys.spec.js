@@ -9,15 +9,32 @@ async function signIn(page, role) {
 async function openPage(page, route, title, navLabel) {
   if (navLabel) {
     const menu = page.getByRole('button', { name: 'Open navigation' });
-    if (await menu.isVisible()) await menu.click();
+    if (
+      (await menu.isVisible()) &&
+      !(await page.locator('.shell').evaluate((shell) => shell.classList.contains('sidebar-open')))
+    ) {
+      await menu.click();
+    }
     await page
       .getByRole('navigation', { name: 'Main' })
       .getByRole('button', { name: navLabel, exact: true })
       .click();
   } else {
-    await page.goto(`/#/${route}`);
+    await page.evaluate((nextRoute) => {
+      window.location.hash = `#/${nextRoute}`;
+    }, route);
   }
   await expect(page.locator('.topbar h1')).toHaveText(title);
+}
+
+async function switchDemoRole(page, role) {
+  const roleSwitcher = page.getByRole('combobox', { name: 'Switch demo role' });
+  if (await roleSwitcher.isVisible()) {
+    await roleSwitcher.selectOption(role);
+  } else {
+    await page.getByRole('button', { name: 'Open profile menu' }).click();
+    await page.locator('.profile-role-switch select').selectOption(role);
+  }
 }
 
 test('builder admin reviews a home owner checklist and Finance loan', async ({ page }) => {
@@ -38,6 +55,91 @@ test('builder admin reviews a home owner checklist and Finance loan', async ({ p
   await page.getByRole('button', { name: 'Open', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'EMI schedule' })).toBeVisible();
   await expect(page.getByText('Payment ledger', { exact: true })).toBeVisible();
+});
+
+test('admin creates a team before adding a sales person', async ({ page }) => {
+  await signIn(page, 'Builder admin');
+  await openPage(page, 'team', 'Team', 'Team');
+  await expect(page.getByRole('button', { name: 'Add person' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Create team' }).click();
+  const createTeam = page.getByRole('dialog', { name: 'Create team' });
+  await createTeam.getByLabel('Team name').fill('Browser Sales Team');
+  await createTeam.getByRole('button', { name: 'Create team' }).click();
+  await expect(page.getByRole('heading', { name: 'Browser Sales Team' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add person' }).click();
+  const addPerson = page.getByRole('dialog', { name: 'Add sales agent' });
+  await addPerson.locator('#tm-n').fill('Browser Sales Person');
+  await addPerson.locator('#tm-e').fill('browser-sales@example.test');
+  await addPerson.locator('#tm-p').fill('9876543210');
+  await addPerson.getByRole('button', { name: 'Create login' }).click();
+  await expect(page.getByRole('dialog', { name: 'Login created' })).toBeVisible();
+  await page
+    .getByRole('dialog', { name: 'Login created' })
+    .getByRole('button', { name: 'Done' })
+    .click();
+  await expect(page.getByRole('row', { name: /Browser Sales Person/ })).toBeVisible();
+});
+
+test('sales leave request is approved by admin and shown to the employee', async ({ page }) => {
+  await signIn(page, 'Sales agent');
+  await expect(
+    page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'HR & Business' }),
+  ).toHaveCount(0);
+  await openPage(page, 'leave', 'My leave', 'My leave');
+  const leaveDay = new Date(Date.now() + 7 * 86400_000 + 330 * 60_000).toISOString().slice(0, 10);
+  await page.locator('#leave-from').fill(leaveDay);
+  await page.locator('#leave-through').fill(leaveDay);
+  await page.locator('#leave-reason').fill('Browser leave request');
+  await page.getByRole('button', { name: 'Request leave' }).click();
+  await expect(page.getByText('Browser leave request')).toBeVisible();
+  await switchDemoRole(page, 'admin');
+  await openPage(page, 'hr', 'HR & Business');
+  const request = page.locator('.lrow').filter({ hasText: 'Browser leave request' });
+  await request.getByRole('button', { name: 'Approve' }).click();
+  await expect(request).toContainText('approved');
+  await switchDemoRole(page, 'sales');
+  await openPage(page, 'leave', 'My leave');
+  await expect(page.locator('.lrow').filter({ hasText: 'Browser leave request' })).toContainText(
+    'approved',
+  );
+});
+
+test('tracked project link opens publicly and admin can disable it', async ({ page }) => {
+  await signIn(page, 'Builder admin');
+  await openPage(page, 'inventory', 'Inventory & Sales Kit', 'Inventory');
+  await page.getByRole('button', { name: 'Share project' }).click();
+  const share = page.getByRole('dialog', { name: 'Share Property with Client' });
+  await expect.poll(() => share.locator('#share-lead option').count()).toBeGreaterThan(1);
+  const leadId = await share.locator('#share-lead option').nth(1).getAttribute('value');
+  await share.locator('#share-lead').selectOption(leadId);
+  const shareUrl = await share.locator('.sharebox .mono').first().innerText();
+  const token = shareUrl.split('#/s/')[1];
+  expect(token).toBeTruthy();
+  const previewHref = await share.getByRole('link', { name: 'Preview Page' }).getAttribute('href');
+  expect(previewHref).toMatch(/\?preview=1#\/s\//);
+  await share.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Open profile menu' }).click();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await page.evaluate((value) => {
+    window.location.hash = `#/s/${value}`;
+  }, token);
+  await expect(page.locator('.sp')).toBeVisible();
+  await page.evaluate(() => {
+    window.location.hash = '#/';
+  });
+  await page.getByRole('button', { name: /^Builder admin\b/ }).click();
+  await openPage(page, 'inventory', 'Inventory & Sales Kit');
+  await page.getByRole('button', { name: 'Link activity' }).click();
+  const activity = page.getByRole('dialog', { name: 'Shared link activity' });
+  const link = activity.locator('.note').filter({ hasText: token });
+  await expect(link).toContainText('1 opens');
+  await link.getByRole('button', { name: 'Disable link' }).click();
+  await expect(link).toContainText('Disabled');
+  await activity.getByRole('button', { name: 'Close' }).click();
+  await page.evaluate((value) => {
+    window.location.hash = `#/s/${value}`;
+  }, token);
+  await expect(page.locator('.sp-error')).toContainText('expired or is not valid');
 });
 
 test('admin enters payroll deductions and exports net pay', async ({ page }) => {

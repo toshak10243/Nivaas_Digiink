@@ -24,6 +24,8 @@ export default function ShareModal({
   const [sendBusy, setSendBusy] = useState(false);
   const [sendResult, setSendResult] = useState(null);
   const url = link.url;
+  const previewUrl = new URL(url, window.location.href);
+  previewUrl.searchParams.set('preview', '1');
   useEffect(() => {
     if (!project?.id) return;
     api
@@ -226,12 +228,7 @@ export default function ShareModal({
           }}
         >
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <a
-              className="btn"
-              href={`${url}${url.includes('?') ? '&' : '?'}preview=1`}
-              target="_blank"
-              rel="noreferrer"
-            >
+            <a className="btn" href={previewUrl.toString()} target="_blank" rel="noreferrer">
               <Icon name="eye" />
               Preview Page
             </a>
