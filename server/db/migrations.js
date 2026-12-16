@@ -667,6 +667,10 @@ export async function runMigrations(db = pool) {
         WHERE loan_id=f.id ORDER BY paid_on DESC,created_at DESC,id DESC LIMIT 1) last_receipt ON true
       WHERE f.status='closed' AND NOT EXISTS (SELECT 1 FROM finance_loan_closures c WHERE c.loan_id=f.id)
       ON CONFLICT DO NOTHING;
+    -- Legacy closure and waiver rows are immutable in normal operation. The upgrade must
+    -- backfill their new IDs before restoring the protection at the end of this transaction.
+    DROP TRIGGER IF EXISTS finance_ledger_immutable ON finance_loan_closures;
+    DROP TRIGGER IF EXISTS finance_ledger_immutable ON finance_waiver_allocations;
     ALTER TABLE finance_loan_closures ADD COLUMN IF NOT EXISTS id uuid DEFAULT gen_random_uuid();
     UPDATE finance_loan_closures SET id=gen_random_uuid() WHERE id IS NULL;
     ALTER TABLE finance_loan_closures ALTER COLUMN id SET NOT NULL;

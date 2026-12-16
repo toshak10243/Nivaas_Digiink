@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3805,6 +3805,116 @@ test('HR migration backfills older salary history and is safe to rerun', async (
         [user.id],
       )
     ).rows[0].n,
+    1,
+  );
+});
+
+test('finance upgrade preserves legacy closure waivers and restores immutable history', async (t) => {
+  const upgradeSchema = `nivaas_upgrade_${process.pid}_${randomBytes(4).toString('hex')}`;
+  await controlPool.query(`CREATE SCHEMA "${upgradeSchema}"`);
+  const upgradeUrl = new URL(testDatabaseUrl);
+  // pgcrypto was installed by the main fixture schema in this disposable database.
+  upgradeUrl.searchParams.set('options', `-c search_path=${upgradeSchema},${schema},public`);
+  const db = new pg.Client({ connectionString: upgradeUrl.toString() });
+  await db.connect();
+  t.after(async () => {
+    await db.end();
+    await controlPool.query(`DROP SCHEMA "${upgradeSchema}" CASCADE`);
+  });
+
+  // The base schema still defines the old one-closure-per-loan layout.
+  await db.query(await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
+  await db.query('DROP TABLE finance_receipt_reversals');
+  const org = (await db.query(`INSERT INTO orgs (name) VALUES ('Upgrade Fixture') RETURNING id`))
+    .rows[0];
+  const buyer = (
+    await db.query(
+      `INSERT INTO users (org_id,role,name,email,password_hash)
+      VALUES ($1,'customer','Legacy Buyer','legacy@example.test','hash') RETURNING id`,
+      [org.id],
+    )
+  ).rows[0];
+  const project = (
+    await db.query(`INSERT INTO projects (org_id,name) VALUES ($1,'Legacy Project') RETURNING id`, [
+      org.id,
+    ])
+  ).rows[0];
+  const unit = (
+    await db.query(
+      `INSERT INTO units (project_id,unit_no,floor)
+      VALUES ($1,'L-101',1) RETURNING id`,
+      [project.id],
+    )
+  ).rows[0];
+  const lead = (
+    await db.query(`INSERT INTO leads (org_id,name) VALUES ($1,'Legacy Buyer') RETURNING id`, [
+      org.id,
+    ])
+  ).rows[0];
+  const booking = (
+    await db.query(
+      `INSERT INTO bookings (org_id,unit_id,lead_id,customer_id,deal_value)
+      VALUES ($1,$2,$3,$4,1200) RETURNING id`,
+      [org.id, unit.id, lead.id, buyer.id],
+    )
+  ).rows[0];
+  const plan = (
+    await db.query(
+      `INSERT INTO finance_plans (org_id,name,months,annual_rate,down_payment_pct)
+      VALUES ($1,'Legacy Plan',12,12,0) RETURNING id`,
+      [org.id],
+    )
+  ).rows[0];
+  const loan = (
+    await db.query(
+      `INSERT INTO finance_loans (org_id,booking_id,customer_id,plan_id,
+      applicant_name,applicant_phone,applicant_email,sensitive_data,sale_value,down_payment,
+      principal,annual_rate,months,total_interest,total_due,first_due_date,status)
+      VALUES ($1,$2,$3,$4,'Legacy Buyer','919900000000','legacy@example.test','encrypted',
+        1200,0,1200,12,12,144,1344,'2025-01-01','closed') RETURNING id`,
+      [org.id, booking.id, buyer.id, plan.id],
+    )
+  ).rows[0];
+  const installment = (
+    await db.query(
+      `INSERT INTO finance_installments
+      (loan_id,installment_no,due_date,principal_due,interest_due,amount_due)
+      VALUES ($1,1,'2025-01-01',100,12,112) RETURNING id`,
+      [loan.id],
+    )
+  ).rows[0];
+  await db.query(
+    `INSERT INTO finance_loan_closures (loan_id,org_id,waived_interest,reason,closed_on)
+    VALUES ($1,$2,12,'Legacy settlement','2025-01-01')`,
+    [loan.id, org.id],
+  );
+  const waiver = (
+    await db.query(
+      `INSERT INTO finance_waiver_allocations (loan_id,installment_id,interest_amount)
+      VALUES ($1,$2,12) RETURNING id`,
+      [loan.id, installment.id],
+    )
+  ).rows[0];
+
+  const { runMigrations } = await import('../db/migrations.js');
+  await runMigrations(db);
+  const upgraded = (
+    await db.query(
+      `SELECT w.closure_id,c.loan_id,w.interest_amount
+      FROM finance_waiver_allocations w JOIN finance_loan_closures c ON c.id=w.closure_id
+      WHERE w.id=$1`,
+      [waiver.id],
+    )
+  ).rows[0];
+  assert.equal(upgraded.loan_id, loan.id);
+  assert.equal(Number(upgraded.interest_amount), 12);
+  await assert.rejects(
+    db.query('DELETE FROM finance_waiver_allocations WHERE id=$1', [waiver.id]),
+    /cannot be changed or deleted/i,
+  );
+  await runMigrations(db);
+  assert.equal(
+    (await db.query('SELECT count(*)::int AS total FROM finance_waiver_allocations')).rows[0].total,
     1,
   );
 });

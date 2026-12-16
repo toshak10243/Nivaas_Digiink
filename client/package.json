@@ -9,8 +9,8 @@
     "build": "vite build",
     "build:demo": "vite build --mode demo",
     "test:e2e": "node scripts/run-e2e.js",
-    "format": "prettier --write --ignore-unknown ../client/src ../client/e2e ../client/scripts ../client/playwright.config.js ../client/vite.config.js ../client/index.html ../client/package.json ../server/src ../server/db ../server/test ../server/checkbox-integration.mjs ../server/package.json ../shared ../deploy/preflight.mjs ../docker-compose.yml ../README.md ../CODING_STANDARDS.md ../.github/workflows",
-    "format:check": "prettier --check --ignore-unknown ../client/src ../client/e2e ../client/scripts ../client/playwright.config.js ../client/vite.config.js ../client/index.html ../client/package.json ../server/src ../server/db ../server/test ../server/checkbox-integration.mjs ../server/package.json ../shared ../deploy/preflight.mjs ../docker-compose.yml ../README.md ../CODING_STANDARDS.md ../.github/workflows"
+    "format": "prettier --write --ignore-unknown ../client/src ../client/e2e ../client/scripts ../client/playwright.config.js ../client/vite.config.js ../client/index.html ../client/package.json ../server/src ../server/db ../server/test ../server/checkbox-integration.mjs ../server/package.json ../shared ../deploy/preflight.mjs ../docker-compose.yml ../README.md ../CODING_STANDARDS.md ../QUALITY_COVERAGE.md ../.github/workflows",
+    "format:check": "prettier --check --ignore-unknown ../client/src ../client/e2e ../client/scripts ../client/playwright.config.js ../client/vite.config.js ../client/index.html ../client/package.json ../server/src ../server/db ../server/test ../server/checkbox-integration.mjs ../server/package.json ../shared ../deploy/preflight.mjs ../docker-compose.yml ../README.md ../CODING_STANDARDS.md ../QUALITY_COVERAGE.md ../.github/workflows"
   },
   "dependencies": {
     "react": "18.3.1",
