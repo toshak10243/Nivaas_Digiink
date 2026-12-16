@@ -14,6 +14,7 @@ import {
   uuid,
   unitAreas,
   projectCharges,
+  month,
 } from '../../src/lib/validate.js';
 import { costSheet, emi, scheduleFor } from '../../src/lib/pricing.js';
 import { validateSettings } from '../../src/settings.js';
@@ -107,6 +108,14 @@ test('account input validators normalize and reject malformed values', () => {
     '123e4567-e89b-42d3-a456-426614174000',
   );
   assert.throws(() => uuid('not-an-id'), /valid ID/);
+});
+
+test('month validation rejects impossible months and structured query values', () => {
+  assert.equal(month('2026-12'), '2026-12');
+  assert.equal(month(undefined), undefined);
+  assert.throws(() => month('2026-13'), /valid month/);
+  assert.throws(() => month('2026-00'), /valid month/);
+  assert.throws(() => month(['2026-12']), /valid month/);
 });
 
 test('organization settings accept known values and reject unknown or out-of-range values', () => {

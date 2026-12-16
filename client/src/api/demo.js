@@ -1423,7 +1423,7 @@ on('POST', '/api/hr/leave-requests/:id/decision', (p, b) => {
 on('GET', '/api/hr/payroll', (q) => {
   need('admin');
   const month = q.month || hrToday().slice(0, 7);
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month > hrToday().slice(0, 7))
+  if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month) || month > hrToday().slice(0, 7))
     throw err(400, 'Invalid payroll month');
   return clone({
     month,
@@ -1487,7 +1487,7 @@ on('POST', '/api/hr/payroll/:month/:id/deductions', (p, b) => {
   need('admin');
   const user = U(p.id);
   if (!user || user.role === 'customer') throw err(404, 'Staff member not found');
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(p.month) || p.month > hrToday().slice(0, 7))
+  if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(p.month) || p.month > hrToday().slice(0, 7))
     throw err(400, 'Invalid payroll month');
   if (Object.keys(b).some((key) => ![...PAYROLL_DEDUCTION_KEYS, 'note'].includes(key)))
     throw err(400, 'Unsupported payroll deduction field');
@@ -2853,6 +2853,24 @@ const timelineFor = (leadId, customer = false, limited = false) => {
 };
 on('GET', '/api/leads', (q) => {
   need('admin', 'sales', 'broker');
+  if (
+    q.stage &&
+    ![
+      'new',
+      'contacted',
+      'qualified',
+      'visit_scheduled',
+      'visit_done',
+      'negotiation',
+      'booked',
+      'lost',
+    ].includes(q.stage)
+  )
+    throw err(400, 'Invalid lead stage');
+  if (q.temperature && !['hot', 'warm', 'cold'].includes(q.temperature))
+    throw err(400, 'Invalid lead temperature');
+  if (q.source && q.source.length > 100) throw err(400, 'Lead source is too long');
+  if (q.q && q.q.length > 160) throw err(400, 'Lead search is too long');
   const filtered = scopeLeads().filter((lead) => {
     if (
       !['stage', 'project_id', 'source', 'temperature'].every(
@@ -4046,7 +4064,9 @@ on('PATCH', '/api/commissions/:id', (p, b) => {
 });
 on('GET', '/api/payroll', (q) => {
   need('admin');
-  const month = q.month || new Date().toISOString().slice(0, 7);
+  if (q.month !== undefined && !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(q.month))
+    throw err(400, 'Payroll month must be YYYY-MM with a valid month');
+  const month = q.month || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7);
   return {
     month,
     rows: users

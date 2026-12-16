@@ -166,6 +166,17 @@ export function futureDateTime(value, label, now = Date.now()) {
   return futureDate(value, label, now);
 }
 
+export function month(value, label = 'Month', { optional = true } = {}) {
+  if (value === undefined || value === null || value === '') {
+    if (optional) return undefined;
+    return bad(`${label} is required`);
+  }
+  if (typeof value !== 'string' || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value)) {
+    return bad(`${label} must be YYYY-MM with a valid month`);
+  }
+  return value;
+}
+
 export function oneOf(value, label, choices, { optional = true } = {}) {
   if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
     if (optional) return undefined;
