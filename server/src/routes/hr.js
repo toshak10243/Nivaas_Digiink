@@ -1,16 +1,15 @@
 import { Router } from 'express';
 import { one, many, tx } from '../db.js';
 import { allow, allowModule, fail, h } from '../lib/auth.js';
-import { date, number, text, uuid } from '../lib/validate.js';
+import { date, month as validMonth, number, text, uuid } from '../lib/validate.js';
 import { calculatePayroll, PAYROLL_DEDUCTION_KEYS } from '../../../shared/payroll.js';
 
 const r = Router();
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const monthOf = (value) => {
-  const month = value || today().slice(0, 7);
-  if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
-    throw fail(400, 'Month must be YYYY-MM');
-  return month;
+  return value === undefined
+    ? today().slice(0, 7)
+    : validMonth(value, 'Month', { optional: false });
 };
 
 // ---------- Staff overview ----------

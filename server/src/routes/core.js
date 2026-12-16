@@ -19,6 +19,7 @@ import {
   record,
   uuid,
   date as validDate,
+  month as validMonth,
 } from '../lib/validate.js';
 import { normPhone } from '../services/meta.js';
 
@@ -127,12 +128,19 @@ r.get(
     let startExpr = `date_trunc('month', now())`;
     let endExpr = `date_trunc('month', now()) + interval '1 month'`;
     const dateParams = [];
-    if (qFrom && qTo && /^\d{4}-\d{2}-\d{2}$/.test(qFrom) && /^\d{4}-\d{2}-\d{2}$/.test(qTo)) {
+    if (qFrom !== undefined || qTo !== undefined) {
+      if (!qFrom || !qTo) throw fail(400, 'Choose both start and end dates');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(qFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(qTo)) {
+        throw fail(400, 'Dashboard dates must be YYYY-MM-DD');
+      }
+      validDate(qFrom, 'Start date', { optional: false });
+      validDate(qTo, 'End date', { optional: false });
+      if (qFrom > qTo) throw fail(400, 'Start date must be on or before end date');
       dateParams.push(qFrom, qTo);
       startExpr = `$2::date`;
       endExpr = `($3::date + interval '1 day')`;
-    } else if (qMonth && /^\d{4}-\d{2}$/.test(qMonth)) {
-      dateParams.push(`${qMonth}-01`);
+    } else if (qMonth !== undefined) {
+      dateParams.push(`${validMonth(qMonth, 'Dashboard month', { optional: false })}-01`);
       startExpr = `date_trunc('month', $2::date)`;
       endExpr = `date_trunc('month', $2::date) + interval '1 month'`;
     }

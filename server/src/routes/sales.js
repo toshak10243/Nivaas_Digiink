@@ -29,6 +29,7 @@ import {
   oneOf,
   text,
   uuid,
+  month as validMonth,
 } from '../lib/validate.js';
 import { protectCustomerFields, protectCustomerRows } from '../lib/privacy.js';
 import { signPrivateUrl } from './private-files.js';
@@ -190,11 +191,18 @@ r.get(
     const s = scope(req.user);
     const vals = [req.user.org, ...s.vals];
     let extra = '';
-    for (const k of ['stage', 'project_id', 'source', 'temperature'])
-      if (req.query[k]) {
-        vals.push(req.query[k]);
-        extra += ` AND l.${k} = $${vals.length}`;
-      }
+    // Validate filters before passing them to typed SQL columns.
+    const filters = {
+      stage: oneOf(req.query.stage, 'Lead stage', STAGES),
+      project_id: uuid(req.query.project_id, 'Project ID', { optional: true }),
+      source: text(req.query.source, 'Lead source', { max: 100 }),
+      temperature: oneOf(req.query.temperature, 'Lead temperature', TEMPERATURES),
+    };
+    for (const [key, value] of Object.entries(filters)) {
+      if (value === undefined || value === '') continue;
+      vals.push(value);
+      extra += ` AND l.${key} = $${vals.length}`;
+    }
     if (req.query.assigned_to === 'unassigned') extra += ' AND l.assigned_to IS NULL';
     else if (req.query.assigned_to) {
       vals.push(uuid(req.query.assigned_to, 'Assignee'));
@@ -216,8 +224,9 @@ r.get(
       extra += ` AND p.id = $${vals.length} AND p.org_id = l.org_id
       AND (l.assigned_to = ANY(p.sales_pool) OR (cardinality(p.sales_pool) = 0 AND a.role = 'sales'))`;
     }
-    if (req.query.q) {
-      vals.push('%' + req.query.q + '%');
+    const search = text(req.query.q, 'Lead search', { max: 160 });
+    if (search) {
+      vals.push('%' + search + '%');
       extra += ` AND (l.name ILIKE $${vals.length} OR l.phone ILIKE $${vals.length} OR l.lead_number ILIKE $${vals.length})`;
     }
     const rows = await many(
@@ -2851,9 +2860,10 @@ r.get(
   '/payroll',
   allow('admin'),
   h(async (req, res) => {
-    const month = /^\d{4}-\d{2}$/.test(req.query.month || '')
-      ? req.query.month
-      : new Date().toISOString().slice(0, 7);
+    const month =
+      req.query.month === undefined
+        ? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7)
+        : validMonth(req.query.month, 'Payroll month', { optional: false });
     const rows = await many(
       `SELECT u.id, u.name, u.role, u.profile,
        (SELECT count(*)::int FROM bookings b WHERE (b.sold_by = u.id OR b.broker_id = u.id) AND b.status <> 'cancelled' AND to_char(b.booking_date,'YYYY-MM') = $2) AS units,

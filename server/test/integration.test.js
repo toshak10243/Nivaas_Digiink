@@ -293,7 +293,15 @@ test('lead assignment filters respect admin and sales access', async (t) => {
     [leads.salesTwo],
   );
   assert.deepEqual(await list('salesOne', teamFilter), []);
-  for (const filter of ['assigned_to=invalid', 'assigned_role=invalid', 'project_team=invalid']) {
+  for (const filter of [
+    'assigned_to=invalid',
+    'assigned_role=invalid',
+    'project_team=invalid',
+    'project_id=invalid',
+    'stage=invalid',
+    'temperature=invalid',
+    `q=${'x'.repeat(161)}`,
+  ]) {
     assert.equal((await api('/api/leads?' + filter, { token: tokens.admin })).response.status, 400);
   }
 });
@@ -1349,6 +1357,26 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
     token: tokens.admin,
   });
   assert.equal(dashboardAnalyticsYear.data.rows.length, 12);
+  for (const filter of [
+    'month=2026-13',
+    'from=2026-02-30&to=2026-03-01',
+    'from=2026-03-02&to=2026-03-01',
+    'from=2026-03-01',
+  ]) {
+    assert.equal(
+      (await api(`/api/dashboard?${filter}`, { token: tokens.admin })).response.status,
+      400,
+    );
+  }
+  assert.equal(
+    (await api('/api/payroll?month=2026-13', { token: tokens.admin })).response.status,
+    400,
+  );
+  assert.equal((await api('/api/payroll?month=', { token: tokens.admin })).response.status, 400);
+  assert.equal(
+    (await api('/api/hr/payroll?month=0000-12', { token: tokens.admin })).response.status,
+    400,
+  );
   assert.equal(
     (await api('/api/reports/conversions?days=45', { token: tokens.admin })).response.status,
     400,
