@@ -23,6 +23,8 @@ The install browser checks cover the sidebar action, a supported browser prompt,
 
 ## Workflow map
 
+Session regressions exercise the production API client through mocked HTTP responses: logout during refresh, old requests after a new login, temporary renewal outages, concurrent renewal, rejected credentials and stale successful responses. Dashboard checks cover valid and reversed date ranges, matching period labels, reset behavior and the Indian month boundary.
+
 | Area                  | Current API or database evidence                                                    | Browser journey                                                   | Next gap to close                                                |
 | --------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------- |
 | Login and roles       | Integration tests cover authentication and cross-role access                        | Admin, sales, and customer sign in during journeys                | Password reset and forced password change                        |

@@ -971,9 +971,21 @@ on('GET', '/api/dashboard/analytics', (query) => {
   });
 });
 
-on('GET', '/api/dashboard', () => {
-  const month = new Date().toISOString().slice(0, 7);
-  const live = bookings.filter((b) => b.status !== 'cancelled');
+on('GET', '/api/dashboard', (query) => {
+  const month =
+    query.month ||
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date());
+  const inRange = (value) => {
+    const day = String(value || '').slice(0, 10);
+    return query.from && query.to ? day >= query.from && day <= query.to : day.startsWith(month);
+  };
+  const live = bookings.filter(
+    (b) => b.status !== 'cancelled' && (b.booking_origin || 'sale') === 'sale',
+  );
   if (me.role === 'admin') {
     const count = (arr, k) =>
       Object.entries(arr.reduce((a, x) => ({ ...a, [x[k]]: (a[x[k]] || 0) + 1 }), {})).map(
@@ -987,7 +999,7 @@ on('GET', '/api/dashboard', () => {
       const bs = live.filter((b) => b.booking_date.startsWith(m));
       return { month: m, value: bs.reduce((s, b) => s + b.deal_value, 0), units: bs.length };
     });
-    const mb = live.filter((b) => b.booking_date.startsWith(month));
+    const mb = live.filter((b) => inRange(b.booking_date));
     const visitRows = visits.filter(
       (v) =>
         ['scheduled', 'confirmed'].includes(v.status) &&
@@ -997,9 +1009,7 @@ on('GET', '/api/dashboard', () => {
       role: 'admin',
       inventory: count(units, 'status'),
       sales: { units: mb.length, value: mb.reduce((s, b) => s + b.deal_value, 0) },
-      collected: payments
-        .filter((p) => p.paid_on.startsWith(month))
-        .reduce((s, p) => s + p.amount, 0),
+      collected: payments.filter((p) => inRange(p.paid_on)).reduce((s, p) => s + p.amount, 0),
       pipeline: count(leads, 'stage'),
       visits: visitRows
         .sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at))
@@ -1048,7 +1058,7 @@ on('GET', '/api/dashboard', () => {
       mine.reduce((a, l) => ({ ...a, [l.stage]: (a[l.stage] || 0) + 1 }), {}),
     ).map(([stage, n]) => ({ stage, n }));
     const mb = live.filter(
-      (b) => (b.sold_by === me.id || b.broker_id === me.id) && b.booking_date.startsWith(month),
+      (b) => (b.sold_by === me.id || b.broker_id === me.id) && inRange(b.booking_date),
     );
     const cm = commissions.filter((c) => c.user_id === me.id);
     const visitRows = visits.filter(
@@ -1076,7 +1086,7 @@ on('GET', '/api/dashboard', () => {
           .reduce((s, c) => s + c.amount, 0),
         paid: cm.filter((c) => c.status === 'paid').reduce((s, c) => s + c.amount, 0),
         month: cm
-          .filter((c) => c.created_at.startsWith(month) && c.status !== 'void')
+          .filter((c) => inRange(c.created_at) && c.status !== 'void')
           .reduce((s, c) => s + c.amount, 0),
       },
       waiting: chats

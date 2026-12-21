@@ -15,8 +15,17 @@ let refreshToken = (() => {
   }
 })();
 let refreshPromise = null;
+let sessionVersion = 0;
 
-const save = (t, r) => {
+function assertCurrentSession(version) {
+  if (version !== sessionVersion) throw new Error('Session changed. Please try again.');
+}
+
+const save = (t, r, replaceSession = true) => {
+  if (replaceSession) {
+    sessionVersion++;
+    refreshPromise = null;
+  }
   token = t;
   refreshToken = t ? r || refreshToken : null;
   try {
@@ -63,33 +72,43 @@ async function send(method, path, body, accessToken = token) {
 async function refreshAccessToken() {
   if (!refreshToken) return null;
   if (!refreshPromise) {
+    const version = sessionVersion;
+    const credential = refreshToken;
     refreshPromise = (async () => {
-      try {
-        const response = await fetch('/auth/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || !data.token || !data.refreshToken) return null;
-        save(data.token, data.refreshToken);
-        return data.token;
-      } catch {
-        return null;
-      } finally {
-        refreshPromise = null;
-      }
+      const response = await fetch('/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: credential }),
+      });
+      const data = await response.json().catch(() => ({}));
+      assertCurrentSession(version);
+      if (response.status === 401 || response.status === 403) return null;
+      if (!response.ok || !data.token || !data.refreshToken)
+        throw new Error('Unable to renew your session right now. Please try again.');
+      save(data.token, data.refreshToken, false);
+      return data.token;
     })();
   }
-  return refreshPromise;
+  const pending = refreshPromise;
+  try {
+    return await pending;
+  } finally {
+    if (refreshPromise === pending) refreshPromise = null;
+  }
 }
 
 async function req(method, path, body, responseType) {
+  const version = sessionVersion;
+  const requestToken = token;
   let res = await send(method, path, body);
+  assertCurrentSession(version);
   if (res.status === 401 && path.startsWith('/api') && refreshToken) {
-    const renewedToken = await refreshAccessToken();
+    // Another concurrent request may already have completed the refresh.
+    const renewedToken = token !== requestToken ? token : await refreshAccessToken();
+    assertCurrentSession(version);
     if (renewedToken) res = await send(method, path, body, renewedToken);
   }
+  assertCurrentSession(version);
   if (res.status === 401 && path.startsWith('/api')) {
     save(null);
     try {
@@ -102,8 +121,14 @@ async function req(method, path, body, responseType) {
     );
   }
   if (res.status === 204) return null;
-  if (res.ok && responseType === 'blob') return res.blob();
+  if (res.ok && responseType === 'blob') {
+    const blob = await res.blob();
+    assertCurrentSession(version);
+    return blob;
+  }
   const data = await res.json().catch(() => ({}));
+  // The 401 branch above intentionally ends the current session.
+  if (res.status !== 401) assertCurrentSession(version);
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
 }

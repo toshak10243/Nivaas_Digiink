@@ -14,3 +14,4 @@ server/.env.*
 *.tar.gz
 client/playwright-report/
 client/test-results/
+client/test-results-*/

@@ -1357,6 +1357,14 @@ test('API regression flows: authorization, privacy, booking, payments, tickets, 
     token: tokens.admin,
   });
   assert.equal(dashboardAnalyticsYear.data.rows.length, 12);
+  for (const token of [tokens.salesOne, tokens.brokerOne]) {
+    for (const filter of ['month=2025-01', 'from=2025-01-01&to=2025-01-31']) {
+      const dashboard = await api(`/api/dashboard?${filter}`, { token });
+      assert.equal(dashboard.response.status, 200, JSON.stringify(dashboard.data));
+      assert.equal(Number(dashboard.data.sold.value), 0);
+      assert.equal(Number(dashboard.data.earnings.month), 0);
+    }
+  }
   for (const filter of [
     'month=2026-13',
     'from=2026-02-30&to=2026-03-01',

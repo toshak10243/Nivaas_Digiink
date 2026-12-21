@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>API session regression fixture</title>
+  </head>
+  <body>
+    <script type="module">
+      import api from '../../src/api/real.js';
+      window.sessionApi = api;
+      window.expiredEvents = 0;
+      window.addEventListener('nivaas:session-expired', () => window.expiredEvents++);
+    </script>
+  </body>
+</html>

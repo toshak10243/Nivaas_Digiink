@@ -11,16 +11,28 @@ const INV = [
   ['blocked', 'Blocked', 'var(--cold, #94a3b8)'],
 ];
 
+const currentMonth = () =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+  }).format(new Date());
+const periodDate = (value) =>
+  new Date(value + 'T12:00:00+05:30').toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+
 export default function Dashboard({ me, go, say }) {
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(currentMonth);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const query =
-    from && to
+    from && to && from <= to
       ? `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
-      : month
-        ? `?month=${encodeURIComponent(month)}`
-        : '';
+      : `?month=${encodeURIComponent(month || currentMonth())}`;
   const [d, reload] = useLoad(() => api.get('/api/dashboard' + query), [query]);
   if (!d)
     return (
@@ -85,7 +97,14 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
     1,
     Object.values(pipe).reduce((sum, value) => sum + value, 0),
   );
-  const monthName = new Date().toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  const validRange = Boolean(from && to && from <= to);
+  const periodLabel = validRange
+    ? `${periodDate(from)} – ${periodDate(to)}`
+    : new Date((month || currentMonth()) + '-01T12:00:00+05:30').toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        month: 'long',
+        year: 'numeric',
+      });
   const now = Date.now();
   const upcomingVisits = d.visits.filter(
     (v) =>
@@ -101,9 +120,7 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
     ['booked', 'Booked', pipe.booked || 0],
     ['lost', 'Lost', pipe.lost || 0],
   ];
-  const isFiltered = Boolean(
-    (from && to) || (month && month !== new Date().toISOString().slice(0, 7)),
-  );
+  const isFiltered = Boolean(validRange || (month && month !== currentMonth()));
   const bottomGrid = (
     <section className="admin-bottom-grid">
       <article className="card admin-panel performers-panel">
@@ -196,12 +213,14 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
         <div className="dash-hero-top">
           <span className="dash-hero-tag">
             <Icon name="building" />
-            {me?.org?.name || 'Real Estate Enterprise'} &middot; {monthName}
+            {me?.org?.name || 'Nivaas'}
+          </span>
+          <span className="dashboard-period">
+            <Icon name="calendar" />
+            {periodLabel}
           </span>
         </div>
-        <h2 className="dash-hero-title">
-          {money(d.sales.value)} Booked, <em>{d.sales.units} Homes</em> Sold This Month
-        </h2>
+        <h2 className="dash-hero-title">Business overview</h2>
         <div className="dash-hero-sub">
           <span>
             <Icon name="layers" />
@@ -222,35 +241,23 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
         <div className="dash-hero-actions">
           <button className="btn sun" onClick={() => go('inventory')}>
             <Icon name="grid" />
-            Live Inventory &amp; Cost Sheets
+            Inventory &amp; cost sheets
           </button>
           <button className="btn" onClick={() => go('leads')}>
             <Icon name="funnel" />
-            Lead Pipeline &amp; Copilot
+            Lead pipeline
           </button>
           <button className="btn" onClick={() => go('portal')}>
             <Icon name="shield" />
-            Buyer Handover &amp; Progress
+            Buyer handover
           </button>
           <button className="btn" onClick={() => go('bookings')}>
             <Icon name="receipt" />
-            Registry Day Manager
+            Bookings
           </button>
         </div>
       </section>
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 10,
-          justifyContent: 'space-between',
-          background: 'light-dark(#fff, #0a0a0a)',
-          padding: '10px 14px',
-          borderRadius: 12,
-          border: '1px solid var(--line)',
-        }}
-      >
+      <section className="dashboard-filters" aria-label="Dashboard date filters">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-2)' }}>Filter by:</span>
           <label
@@ -313,12 +320,12 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
             />
           </label>
         </div>
-        {(from || to || month !== new Date().toISOString().slice(0, 7)) && (
+        {(from || to || month !== currentMonth()) && (
           <button
             type="button"
             className="btn sm"
             onClick={() => {
-              setMonth(new Date().toISOString().slice(0, 7));
+              setMonth(currentMonth());
               setFrom('');
               setTo('');
             }}
@@ -326,7 +333,17 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
             Reset to This Month
           </button>
         )}
-      </div>
+        {from && to && from > to && (
+          <p className="dashboard-filter-message" role="alert">
+            From date must be on or before To date. Showing {periodLabel} until the range is valid.
+          </p>
+        )}
+        {Boolean(from) !== Boolean(to) && (
+          <p className="dashboard-filter-message" role="status">
+            Select both dates to apply a range. Showing {periodLabel}.
+          </p>
+        )}
+      </section>
       <section className="admin-kpi-grid">
         <Kpi
           icon="layers"
@@ -335,7 +352,7 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
           value={money(d.sales.value)}
           detail={
             <>
-              <b className="mini-badge">{d.sales.units} units</b> this calendar month
+              <b className="mini-badge">{d.sales.units} units booked</b> in selected period
             </>
           }
         />

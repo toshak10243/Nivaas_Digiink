@@ -125,6 +125,7 @@ r.get(
   h(async (req, res) => {
     const { org, id, role } = req.user;
     const { month: qMonth, from: qFrom, to: qTo } = req.query;
+    const dateOffset = ['sales', 'broker'].includes(role) ? 3 : 2;
     let startExpr = `date_trunc('month', now())`;
     let endExpr = `date_trunc('month', now()) + interval '1 month'`;
     const dateParams = [];
@@ -137,14 +138,13 @@ r.get(
       validDate(qTo, 'End date', { optional: false });
       if (qFrom > qTo) throw fail(400, 'Start date must be on or before end date');
       dateParams.push(qFrom, qTo);
-      startExpr = `$2::date`;
-      endExpr = `($3::date + interval '1 day')`;
+      startExpr = `$${dateOffset}::date`;
+      endExpr = `($${dateOffset + 1}::date + interval '1 day')`;
     } else if (qMonth !== undefined) {
       dateParams.push(`${validMonth(qMonth, 'Dashboard month', { optional: false })}-01`);
-      startExpr = `date_trunc('month', $2::date)`;
-      endExpr = `date_trunc('month', $2::date) + interval '1 month'`;
+      startExpr = `date_trunc('month', $${dateOffset}::date)`;
+      endExpr = `date_trunc('month', $${dateOffset}::date) + interval '1 month'`;
     }
-    const month = startExpr;
     if (role === 'admin') {
       const inv = await many(
         `SELECT u.status, count(*)::int AS n FROM units u JOIN projects p ON p.id = u.project_id WHERE p.org_id = $1 GROUP BY 1`,
@@ -238,13 +238,13 @@ r.get(
         [org, id],
       );
       const sold = await one(
-        `SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND (sold_by = $2 OR broker_id = $2) AND status <> 'cancelled' AND booking_origin = 'sale' AND booking_date >= ${month}`,
-        [org, id],
+        `SELECT count(*)::int AS units, coalesce(sum(deal_value),0) AS value FROM bookings WHERE org_id = $1 AND (sold_by = $2 OR broker_id = $2) AND status <> 'cancelled' AND booking_origin = 'sale' AND booking_date >= ${startExpr} AND booking_date < ${endExpr}`,
+        [org, id, ...dateParams],
       );
       const earn = await one(
         `SELECT coalesce(sum(amount) FILTER (WHERE status IN ('pending','approved')),0) AS pending, coalesce(sum(amount) FILTER (WHERE status = 'paid'),0) AS paid,
-                              coalesce(sum(amount) FILTER (WHERE created_at >= ${month} AND status <> 'void'),0) AS month FROM commissions WHERE user_id = $1`,
-        [id],
+                              coalesce(sum(amount) FILTER (WHERE created_at >= ${startExpr} AND created_at < ${endExpr} AND status <> 'void'),0) AS month FROM commissions WHERE org_id = $1 AND user_id = $2`,
+        [org, id, ...dateParams],
       );
       const waiting = await many(
         `SELECT c.id, l.name, l.phone, c.last_customer_at FROM chats c JOIN leads l ON l.id = c.lead_id
