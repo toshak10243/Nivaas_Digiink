@@ -14,6 +14,8 @@ import { sendEmail } from './mailer.js';
 import { config } from '../config.js';
 import * as meta from './meta.js';
 import { visitReminderTemplateValues } from './visit-reminder.js';
+import { financeEmiReminders } from './finance-reminders.js';
+export { financeEmiReminders };
 
 const paymentAlertsCheckedOn = new Map();
 const escapeHtml = (value) =>
@@ -30,10 +32,11 @@ async function twinTakeovers() {
   for (const c of due) await reply(c.id).catch((e) => console.error('[twin]', e.message));
 }
 
-async function expireHolds() {
-  const rows =
-    await many(`UPDATE units SET status = 'available', hold_by = NULL, hold_until = NULL, updated_at = now()
-                           WHERE status = 'hold' AND hold_until < now() RETURNING unit_no, hold_by, project_id`);
+export async function expireHolds() {
+  const rows = await many(`WITH expired AS MATERIALIZED (
+      SELECT id,hold_by FROM units WHERE status='hold' AND hold_until < now() FOR UPDATE
+    ) UPDATE units u SET status='available',hold_by=NULL,hold_until=NULL,updated_at=now()
+      FROM expired e WHERE u.id=e.id RETURNING u.unit_no,e.hold_by,u.project_id`);
   for (const u of rows)
     if (u.hold_by) {
       const p = (await many(`SELECT org_id FROM projects WHERE id = $1`, [u.project_id]))[0];
@@ -67,172 +70,6 @@ async function ticketSla() {
         `Overdue: ticket #${t.number} "${t.title}"`,
         `/tickets/${t.id}`,
       );
-  }
-}
-
-export async function financeEmiReminders() {
-  const rows =
-    await many(`SELECT fi.id AS installment_id,fi.due_date::text AS due_date,fi.amount_due,
-      f.id AS loan_id,f.org_id,f.customer_id,f.applicant_name,f.applicant_phone,f.whatsapp_consent,
-      customer.email AS customer_email,customer.active AS customer_active,
-      u.unit_no,
-      CASE WHEN fi.due_date < (now() at time zone 'Asia/Kolkata')::date THEN 'overdue'
-           WHEN fi.due_date = (now() at time zone 'Asia/Kolkata')::date + 1 THEN 'before_1'
-           ELSE 'before_3' END AS kind
-    FROM finance_installments fi JOIN finance_loans f ON f.id=fi.loan_id
-    JOIN bookings b ON b.id=f.booking_id JOIN units u ON u.id=b.unit_id
-    JOIN users customer ON customer.id=f.customer_id
-    LEFT JOIN LATERAL (SELECT sum(a.principal_amount+a.interest_amount) AS paid
-      FROM finance_allocations a WHERE a.installment_id=fi.id
-        AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.receipt_id=a.receipt_id)) allocations ON true
-    LEFT JOIN LATERAL (SELECT sum(w.interest_amount) AS waived
-      FROM finance_waiver_allocations w WHERE w.installment_id=fi.id
-        AND NOT EXISTS (SELECT 1 FROM finance_receipt_reversals rv WHERE rv.closure_id=w.closure_id)) waivers ON true
-    WHERE f.status='active' AND fi.amount_due-COALESCE(allocations.paid,0)-COALESCE(waivers.waived,0)>0 AND
-      (fi.due_date < (now() at time zone 'Asia/Kolkata')::date OR
-       fi.due_date IN ((now() at time zone 'Asia/Kolkata')::date+1,(now() at time zone 'Asia/Kolkata')::date+3))
-    ORDER BY fi.due_date,fi.id LIMIT 300`);
-  for (const item of rows) {
-    const inApp = await one(
-      `INSERT INTO finance_reminder_deliveries (org_id,installment_id,kind,channel,status)
-      VALUES ($1,$2,$3,'in_app','sent') ON CONFLICT (installment_id,kind,channel) DO NOTHING RETURNING id`,
-      [item.org_id, item.installment_id, item.kind],
-    );
-    if (inApp) {
-      if (item.kind === 'overdue')
-        await notify(
-          item.org_id,
-          null,
-          'payment',
-          `Overdue EMI: ${item.applicant_name} · ${item.unit_no} · ₹${Number(item.amount_due).toLocaleString('en-IN')}`,
-          `/finance/${item.loan_id}`,
-        );
-      await notify(
-        item.org_id,
-        item.customer_id,
-        'payment',
-        `${item.kind === 'overdue' ? 'Overdue' : 'Upcoming'} EMI for ${item.unit_no}: ₹${Number(item.amount_due).toLocaleString('en-IN')} due ${item.due_date}.`,
-        '/finance-portal',
-      );
-    }
-    const emailReservation = await one(
-      `INSERT INTO finance_reminder_deliveries (org_id,installment_id,kind,channel,status)
-      VALUES ($1,$2,$3,'email','sending') ON CONFLICT (installment_id,kind,channel)
-      DO UPDATE SET status='sending',error=NULL,updated_at=now()
-      WHERE finance_reminder_deliveries.status='failed'
-        AND finance_reminder_deliveries.updated_at < now()-interval '1 hour' RETURNING id`,
-      [item.org_id, item.installment_id, item.kind],
-    );
-    if (emailReservation) {
-      try {
-        if (!item.customer_active || !item.customer_email) {
-          await q(
-            `UPDATE finance_reminder_deliveries SET status='skipped',error=$2,updated_at=now() WHERE id=$1`,
-            [
-              emailReservation.id,
-              !item.customer_active ? 'Customer login is inactive' : 'No customer email',
-            ],
-          );
-        } else {
-          if (!config.smtp.host || !config.smtp.user || !config.smtp.pass)
-            throw new Error('SMTP is not configured for EMI reminders');
-          const amount = `INR ${Number(item.amount_due).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-          const subject =
-            item.kind === 'overdue'
-              ? `Overdue EMI for ${item.unit_no}`
-              : `EMI reminder for ${item.unit_no}`;
-          const timing = item.kind === 'overdue' ? 'is overdue' : `is due on ${item.due_date}`;
-          const sent = await sendEmail({
-            to: item.customer_email,
-            subject,
-            text: `Hello ${item.applicant_name},\n\nYour EMI of ${amount} for flat ${item.unit_no} ${timing}. Sign in to Nivaas and open My EMIs for your schedule and receipts.${item.kind === 'overdue' ? ' A late fee may apply.' : ''}\n\nNivaas`,
-          });
-          if (!sent?.ok || sent.simulated)
-            throw new Error(sent?.error || 'SMTP did not send the EMI reminder');
-          await q(
-            `UPDATE finance_reminder_deliveries SET status='sent',external_id=$2,updated_at=now() WHERE id=$1`,
-            [emailReservation.id, sent.messageId || null],
-          );
-        }
-      } catch (error) {
-        await q(
-          `UPDATE finance_reminder_deliveries SET status='failed',error=$2,updated_at=now() WHERE id=$1`,
-          [emailReservation.id, String(error.message).slice(0, 1000)],
-        );
-        await notify(
-          item.org_id,
-          null,
-          'payment',
-          `EMI email reminder failed for ${item.unit_no}: ${String(error.message).slice(0, 220)}`,
-          `/finance/${item.loan_id}`,
-        );
-      }
-    }
-    const reservation = await one(
-      `INSERT INTO finance_reminder_deliveries (org_id,installment_id,kind,channel,status)
-      VALUES ($1,$2,$3,'whatsapp','sending') ON CONFLICT (installment_id,kind,channel)
-      DO UPDATE SET status='sending',error=NULL,updated_at=now()
-      WHERE finance_reminder_deliveries.status='failed'
-        AND finance_reminder_deliveries.updated_at < now()-interval '1 hour' RETURNING id`,
-      [item.org_id, item.installment_id, item.kind],
-    );
-    if (!reservation) continue;
-    try {
-      if (!item.whatsapp_consent || !item.applicant_phone) {
-        await q(
-          `UPDATE finance_reminder_deliveries SET status='skipped',error=$2,updated_at=now() WHERE id=$1`,
-          [
-            reservation.id,
-            !item.whatsapp_consent
-              ? 'Customer has not opted in to WhatsApp reminders'
-              : 'No customer phone',
-          ],
-        );
-        continue;
-      }
-      const templateName =
-        item.kind === 'overdue' ? config.meta.emiOverdueTemplate : config.meta.emiReminderTemplate;
-      if (!templateName)
-        throw new Error(
-          'Configure an approved WA_EMI_REMINDER_TEMPLATE and WA_EMI_OVERDUE_TEMPLATE',
-        );
-      const waNumber = await one(
-        `SELECT * FROM wa_numbers WHERE org_id=$1 ORDER BY created_at,id LIMIT 1`,
-        [item.org_id],
-      );
-      if (!waNumber) throw new Error('No WhatsApp number is configured');
-      const templates = await meta.listTemplates(waNumber);
-      const approved = templates.find(
-        (row) =>
-          row.name === templateName &&
-          row.language === config.meta.emiTemplateLang &&
-          String(row.status).toUpperCase() === 'APPROVED',
-      );
-      if (!approved) throw new Error('The EMI reminder template is not approved for this language');
-      const response = await meta.sendApprovedTemplate(
-        waNumber,
-        meta.normPhone(item.applicant_phone),
-        approved.name,
-        approved.language,
-        [item.applicant_name, item.unit_no, item.due_date, Number(item.amount_due).toFixed(2)],
-      );
-      await q(
-        `UPDATE finance_reminder_deliveries SET status='sent',external_id=$2,updated_at=now() WHERE id=$1`,
-        [reservation.id, response?.messages?.[0]?.id || null],
-      );
-    } catch (error) {
-      await q(
-        `UPDATE finance_reminder_deliveries SET status='failed',error=$2,updated_at=now() WHERE id=$1`,
-        [reservation.id, String(error.message).slice(0, 1000)],
-      );
-      await notify(
-        item.org_id,
-        null,
-        'payment',
-        `EMI WhatsApp reminder failed for ${item.unit_no}: ${String(error.message).slice(0, 220)}`,
-        `/finance/${item.loan_id}`,
-      );
-    }
   }
 }
 

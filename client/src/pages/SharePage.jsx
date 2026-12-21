@@ -65,7 +65,7 @@ function Share({ d, token, say }) {
       <div
         style={{
           background: 'linear-gradient(90deg, #4f46e5, #7c3aed)',
-          color: '#fff',
+          color: 'light-dark(#fff, #f5f5f5)',
           padding: '6px 14px',
           fontSize: 12,
           fontWeight: 600,

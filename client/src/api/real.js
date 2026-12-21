@@ -131,3 +131,5 @@ export const realApi = {
   media: (url) => url,
   shareUrl: (token) => `${location.origin}/s/${token}`,
 };
+
+export default realApi;

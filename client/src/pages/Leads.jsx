@@ -1698,7 +1698,7 @@ function AiObjectionCard({ l, say }) {
                       textTransform: 'uppercase',
                       fontSize: 11,
                       letterSpacing: '.04em',
-                      color: '#10b981',
+                      color: 'light-dark(#10b981, #83dbbd)',
                     }}
                   >
                     <Icon name="check" style={{ width: 13, height: 13 }} />
@@ -1707,7 +1707,9 @@ function AiObjectionCard({ l, say }) {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 6 }}>
                     {factsList.map((f, i) => (
                       <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                        <span style={{ color: '#10b981', fontWeight: 'bold' }}>”¢</span>
+                        <span style={{ color: 'light-dark(#10b981, #83dbbd)', fontWeight: 'bold' }}>
+                          ”¢
+                        </span>
                         <span>{typeof f === 'string' ? f : JSON.stringify(f)}</span>
                       </div>
                     ))}
@@ -1776,7 +1778,7 @@ function AiHandoverCard({ l, sellers, say, refresh }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span
             className="ai-badge"
-            style={{ background: 'rgba(16,185,129,0.15)', color: '#059669' }}
+            style={{ background: 'rgba(16,185,129,0.15)', color: 'light-dark(#059669, #7dc8b1)' }}
           >
             <Icon name="file" style={{ width: 12, height: 12 }} />
             Handover Memory
@@ -1840,7 +1842,7 @@ function AiHandoverCard({ l, sellers, say, refresh }) {
               >
                 <b
                   style={{
-                    color: '#059669',
+                    color: 'light-dark(#059669, #7dc8b1)',
                     fontSize: 12,
                     display: 'flex',
                     alignItems: 'center',

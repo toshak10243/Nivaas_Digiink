@@ -1379,7 +1379,7 @@ function Updates({ p, say, reload }) {
                         className="visit-badge"
                         style={{
                           background: 'rgba(245,158,11,0.1)',
-                          color: '#b45309',
+                          color: 'light-dark(#b45309, #d8a67f)',
                           borderColor: 'transparent',
                         }}
                       >
@@ -1451,7 +1451,7 @@ function Updates({ p, say, reload }) {
                     <small className="muted">{date(u.created_at)}</small>
                     <button
                       className="linkbtn"
-                      style={{ color: '#ef4444', fontSize: 11.5 }}
+                      style={{ color: 'light-dark(#ef4444, #f79e9e)', fontSize: 11.5 }}
                       onClick={() => removeUpdate(u.id)}
                     >
                       Delete

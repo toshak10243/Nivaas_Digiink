@@ -225,9 +225,9 @@ export default function Visits({ me, go, say }) {
                         <span
                           className="visit-badge"
                           style={{
-                            background: '#fef3c7',
-                            color: '#92400e',
-                            borderColor: '#fde68a',
+                            background: 'light-dark(#fef3c7, #0a0a0a)',
+                            color: 'light-dark(#92400e, #c69c82)',
+                            borderColor: 'light-dark(#fde68a, #303030)',
                           }}
                         >
                           Cab Requested: {v.pickup_address || 'Address pending'}
@@ -260,7 +260,7 @@ export default function Visits({ me, go, say }) {
                           fontSize: 13,
                         }}
                       >
-                        <span style={{ color: '#f59e0b' }}>
+                        <span style={{ color: 'light-dark(#f59e0b, #facd80)' }}>
                           {'â˜…'.repeat(v.rating)}
                           {'â˜†'.repeat(5 - v.rating)}
                         </span>
@@ -326,7 +326,7 @@ export default function Visits({ me, go, say }) {
                         className="btn sm"
                         style={{
                           border: '1px solid #059669',
-                          color: '#059669',
+                          color: 'light-dark(#059669, #7dc8b1)',
                           background: 'rgba(5,150,105,0.08)',
                         }}
                         onClick={() => setPassportModal(v)}
@@ -935,14 +935,16 @@ function VisitPassportModal({ visit, onClose, say, onDone }) {
                 fontSize: 11,
                 fontWeight: 700,
                 letterSpacing: '.08em',
-                color: '#64748b',
+                color: 'light-dark(#64748b, #ababab)',
                 textTransform: 'uppercase',
               }}
             >
               NIVAAS SITE VISIT NOTES
             </span>
-            <h2 style={{ fontSize: 18, margin: '2px 0 0', color: '#0f172a' }}>Site Visit Notes</h2>
-            <div style={{ fontSize: 12, color: '#475569' }}>
+            <h2 style={{ fontSize: 18, margin: '2px 0 0', color: 'light-dark(#0f172a, #e4e4e4)' }}>
+              Site Visit Notes
+            </h2>
+            <div style={{ fontSize: 12, color: 'light-dark(#475569, #e4e4e4)' }}>
               Client: <b>{visit.name}</b> Â· {visit.phone} Â· Host:{' '}
               <b>{visit.agent || 'Site RM'}</b>
             </div>
@@ -1010,10 +1012,10 @@ function VisitPassportModal({ visit, onClose, say, onDone }) {
           style={{
             marginTop: 14,
             padding: '10px 14px',
-            background: '#f1f5f9',
+            background: 'light-dark(#f1f5f9, #0a0a0a)',
             borderRadius: 8,
             fontSize: 11.5,
-            color: '#475569',
+            color: 'light-dark(#475569, #e4e4e4)',
           }}
         >
           <b>Record note:</b> These details are entered by the team and may be updated. Confirm

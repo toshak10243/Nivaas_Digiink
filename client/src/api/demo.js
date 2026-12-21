@@ -4,6 +4,7 @@ import { buildSeed } from '../../../shared/seed-data.js';
 import { calculatePayroll, PAYROLL_DEDUCTION_KEYS } from '../../../shared/payroll.js';
 import { costSheet, scheduleFor, inr } from '../lib/pricing.js';
 import { SAMPLE } from '../demo/media.js';
+import { demoReport, demoReportOptions } from './demo-reports.js';
 
 const S = buildSeed();
 let n = 1;
@@ -918,6 +919,56 @@ on('PATCH', '/api/me/profile', (_, b) => {
   if (b.availability) me.profile.availability = b.availability;
   if (b.ai_twin) me.profile.ai_twin = { ...me.profile.ai_twin, ...b.ai_twin };
   return clone(me);
+});
+
+on('GET', '/api/reports/options', () => {
+  need('admin');
+  return clone(demoReportOptions({ projects, users, leads }));
+});
+on('GET', '/api/reports/analytics', (query) => {
+  need('admin');
+  return clone(
+    demoReport({ projects, users, leads, visits, bookings, payments, units, commissions }, query),
+  );
+});
+
+on('GET', '/api/dashboard/analytics', (query) => {
+  need('admin');
+  const months = Number(query.months || 6);
+  if (![6, 12].includes(months)) throw err(400, 'Dashboard period must be 6 or 12 months');
+  const live = bookings.filter(
+    (b) => b.status !== 'cancelled' && (b.booking_origin || 'sale') === 'sale',
+  );
+  const rows = Array.from({ length: months }, (_, index) => {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - (months - 1 - index));
+    const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    const bs = live.filter((b) => b.booking_date?.startsWith(month));
+    const vs = visits.filter((v) => v.scheduled_at?.startsWith(month));
+    return {
+      month,
+      leads: leads.filter((l) => l.created_at?.startsWith(month)).length,
+      visits_scheduled: vs.filter((v) => ['scheduled', 'confirmed', 'done'].includes(v.status))
+        .length,
+      visits_completed: vs.filter((v) => v.status === 'done').length,
+      units: bs.length,
+      sales_value: bs.reduce((sum, b) => sum + Number(b.deal_value), 0),
+      collections: payments
+        .filter((p) => p.paid_on?.startsWith(month) && live.some((b) => b.id === p.booking_id))
+        .reduce((sum, p) => sum + Number(p.amount), 0),
+    };
+  });
+  const counts = new Map();
+  for (const lead of leads.filter((l) => l.created_at?.slice(0, 7) >= rows[0].month))
+    counts.set(lead.source, (counts.get(lead.source) || 0) + 1);
+  return clone({
+    months,
+    rows,
+    sources: [...counts]
+      .map(([source, leads]) => ({ source, leads }))
+      .sort((a, b) => b.leads - a.leads),
+  });
 });
 
 on('GET', '/api/dashboard', () => {
@@ -2317,6 +2368,13 @@ on('PUT', '/api/org', (_, b) => {
 on('GET', '/api/integrations', () => {
   need('admin');
   return {
+    meta: {
+      webhook_url: `${location.origin}/webhooks/meta`,
+      verify_token: 'demo-only',
+      app_secret_configured: false,
+      visit_reminder_template_configured: false,
+      pages: [],
+    },
     leadsathi: {
       webhook_url: `https://nivaas.yourdomain.com/bridge/leadsathi/${org.id}?secret=${org.bridge_secret}`,
     },
@@ -2327,6 +2385,14 @@ on('GET', '/api/integrations', () => {
       numbers: waNumbers.map((w) => ({ ...w, agent: U(w.user_id)?.name || null })),
     },
   };
+});
+on('GET', '/api/meta-inbox', () => {
+  need('admin', 'sales');
+  return [];
+});
+on('POST', '/api/integrations/meta-pages', () => {
+  need('admin');
+  throw err(400, 'Use a real workspace to connect external provider accounts.');
 });
 on('POST', '/api/integrations/whatsapp', (_, b) => {
   need('admin');
@@ -2551,6 +2617,15 @@ on('GET', '/api/units', (q) => {
       .map(unitRow),
   );
 });
+on('GET', '/api/finance/reminders', () => {
+  need('admin');
+  return [];
+});
+on('POST', '/api/finance/reminders/:id/review', () => {
+  need('admin');
+  throw err(404, 'Reminder not found');
+});
+
 on('PATCH', '/api/units/:id', (p, b) => {
   const u = UN(p.id);
   if (!u) throw err(404, 'Unit not found');
@@ -2585,6 +2660,13 @@ on('PATCH', '/api/units/:id', (p, b) => {
     Object.assign(u, { status: 'available', hold_by: null, hold_until: null });
   } else if (b.action === 'block' || b.action === 'unblock') {
     need('admin');
+    if (!(b.action === 'block' ? ['available', 'hold'] : ['blocked']).includes(u.status))
+      throw err(
+        409,
+        b.action === 'block'
+          ? 'Only available or held units can be blocked'
+          : 'Only blocked units can be made available',
+      );
     Object.assign(u, {
       status: b.action === 'block' ? 'blocked' : 'available',
       hold_by: null,
@@ -4476,7 +4558,6 @@ on('POST', '/p/:token/enquire', (p, b) => {
 });
 
 async function req(method, url, body) {
-  await new Promise((r) => setTimeout(r, 90));
   const [path, qs] = url.split('?');
   const query = Object.fromEntries(new URLSearchParams(qs || ''));
   for (const r of routes) {
@@ -4484,11 +4565,15 @@ async function req(method, url, body) {
     const m = path.match(r.re);
     if (!m) continue;
     if (!me && !path.startsWith('/p/')) throw err(401, 'Please log in');
-    return await r.fn(
+    // Dispatch with the current actor before simulating response latency. Otherwise
+    // switching demo roles during that latency can attribute a mutation to the next user.
+    const result = await r.fn(
       method === 'GET' ? { ...m.groups, ...query } : m.groups || {},
       method === 'GET' ? query : (body ?? {}),
       query,
     );
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    return result;
   }
   throw err(404, `Demo has no route for ${method} ${path}`);
 }
@@ -4518,3 +4603,5 @@ export const demoApi = {
   media: (url) => (url?.startsWith('/uploads/sample/') ? SAMPLE[url.split('/').pop()] || url : url),
   shareUrl: (token) => `${location.origin}${location.pathname}#/s/${token}`,
 };
+
+export default demoApi;

@@ -10,10 +10,16 @@ Run these from the repository root:
 npm --prefix client run format:check
 npm --prefix server run test:fast
 npm --prefix client run test:e2e
+npm --prefix client run test:pwa
 npm --prefix server run test:integration:local
+npm --prefix server run test:browser:local
 ```
 
-The last command needs a local PostgreSQL `DATABASE_URL` in `server/.env`. It creates and removes dedicated test databases. GitHub Actions runs the same checks with a PostgreSQL service on pushes and pull requests.
+Both integration commands need a local PostgreSQL `DATABASE_URL` in `server/.env`. They create and remove dedicated test databases. The browser-backed command also needs client dependencies, a client build and Playwright Chromium; its npm script builds the client automatically. GitHub Actions runs the checks with a PostgreSQL service on pushes and pull requests.
+
+The workspace browser suite also checks admin, sales, broker, maintenance and customer modules in both light and black themes at desktop and mobile sizes. It checks persistent theme selection, document overflow, bounded interface icons, request retry, stale-response handling, Meta/integration empty states and platform navigation. Platform UI requests are mocked in that suite; the API/SaaS acceptance suites verify server behavior separately. The real browser database journey verifies lead persistence through the actual API.
+
+The install browser checks cover the sidebar action, a supported browser prompt, installed state, iPhone instructions, keyboard dismissal and narrow-screen overflow. The production PWA check verifies manifest metadata, icon dimensions, service-worker control, offline navigation and reconnecting. Native installation on physical Apple/Android devices remains a deployment smoke check.
 
 ## Workflow map
 

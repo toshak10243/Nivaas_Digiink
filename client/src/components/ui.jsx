@@ -1,4 +1,13 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useCallback,
+  useRef,
+} from 'react';
 import logoImg from '../assets/logo.png';
 
 const P = {
@@ -278,7 +287,7 @@ const paths = {
 };
 export function Icon({ name, ...rest }) {
   return (
-    <svg {...P} aria-hidden="true" {...rest}>
+    <svg {...P} width="20" height="20" aria-hidden="true" {...rest}>
       {paths[name] || paths.spark}
     </svg>
   );
@@ -313,7 +322,14 @@ export const initials = (n) => {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[1][0]).toUpperCase();
 };
-const HUES = ['#E8EAFE', '#FFF0E3', '#E2F6EC', '#FDE9EA', '#EEF1F7', '#FFF2D9'];
+const HUES = [
+  'light-dark(#E8EAFE, #1c192b)',
+  'light-dark(#FFF0E3, #24180f)',
+  'light-dark(#E2F6EC, #0e2018)',
+  'light-dark(#FDE9EA, #251215)',
+  'light-dark(#EEF1F7, #1b1b1b)',
+  'light-dark(#FFF2D9, #211c10)',
+];
 export function Avatar({ name, size, tone, src }) {
   const [imgErr, setImgErr] = useState(false);
 
@@ -332,7 +348,7 @@ export function Avatar({ name, size, tone, src }) {
           ? {
               background: showImg ? 'transparent' : h,
               borderColor: 'transparent',
-              color: '#1E293B',
+              color: 'light-dark(#1E293B, #e4e4e4)',
               fontWeight: 700,
             }
           : {}),
@@ -502,29 +518,107 @@ export function Switch({ on, onChange, label }) {
   );
 }
 
-/** load data; returns [data, reload, error] */
+const LoadContext = createContext(null);
+
+/** Keep failed initial loads recoverable, including screens with multiple requests. */
+export function LoadBoundary({ children }) {
+  const [failures, setFailures] = useState({});
+  const report = useCallback(
+    (id, failure) =>
+      setFailures((current) => {
+        if (!failure && !current[id]) return current;
+        const next = { ...current };
+        if (failure) next[id] = failure;
+        else delete next[id];
+        return next;
+      }),
+    [],
+  );
+  const failed = Object.values(failures);
+  return (
+    <LoadContext.Provider value={report}>
+      {failed.length > 0 && (
+        <div className="load-error" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>We couldn’t load this information</strong>
+            <p>{[...new Set(failed.map((item) => item.message))].join(' · ')}</p>
+          </div>
+          <button className="btn" onClick={() => failed.forEach((item) => item.retry())}>
+            Try again
+          </button>
+        </div>
+      )}
+      <div className="load-boundary-content" hidden={failed.some((item) => item.initial)}>
+        {children}
+      </div>
+    </LoadContext.Provider>
+  );
+}
+
+/** Latest request wins. Resource changes never expose the previous record. */
 export function useLoad(fn, deps = []) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(null);
+  const resource = useMemo(() => ({}), deps);
+  const [result, setResult] = useState({ resource, data: null, error: null });
   const alive = useRef(true);
-  const load = useCallback(
-    () =>
-      fn()
-        .then((d) => alive.current && (setData(d), setError(null)))
-        .catch((e) => alive.current && setError(e.message)),
-    deps,
-  ); // eslint-disable-line
+  const sequence = useRef(0);
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const report = useContext(LoadContext);
+  const id = useId();
+  const load = useCallback(async () => {
+    const request = ++sequence.current;
+    setResult((previous) => ({
+      resource,
+      data: previous.resource === resource ? previous.data : null,
+      error: null,
+    }));
+    try {
+      const data = await fnRef.current();
+      if (alive.current && request === sequence.current) setResult({ resource, data, error: null });
+      return data;
+    } catch (error) {
+      if (alive.current && request === sequence.current)
+        setResult((previous) => ({
+          ...previous,
+          resource,
+          error: error.message || 'Request failed. Please try again.',
+        }));
+      return undefined;
+    }
+  }, [resource]);
   useEffect(() => {
     alive.current = true;
     load();
     return () => {
       alive.current = false;
+      sequence.current++;
     };
   }, [load]);
+  const { data, error } = result.resource === resource ? result : { data: null, error: null };
+  useEffect(() => {
+    report?.(id, error ? { message: error, retry: load, initial: data === null } : null);
+    return () => report?.(id, null);
+  }, [report, id, error, load, data]);
   return [data, load, error];
 }
 
-export function Loading() {
+export function Loading({ error, onRetry }) {
+  if (error)
+    return (
+      <div className="load-error" role="alert">
+        <Icon name="alert" />
+        <div>
+          <strong>Unable to load information</strong>
+          <p>{error}</p>
+        </div>
+        {onRetry && (
+          <button className="btn" onClick={onRetry}>
+            Try again
+          </button>
+        )}
+      </div>
+    );
   return (
     <div className="loading">
       <span />

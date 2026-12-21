@@ -1,30 +1,32 @@
+import InstallApp from './components/InstallApp.jsx';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { api } from './api/index.js';
-import { Icon, Logo, Avatar, useLoad } from './components/ui.jsx';
+import { Icon, Logo, Avatar, useLoad, Loading, LoadBoundary } from './components/ui.jsx';
 import { ago } from './lib/format.js';
-import Login from './pages/Login.jsx';
-import Dashboard from './pages/Dashboard.jsx';
-import BrokerWorkspace from './pages/BrokerWorkspace.jsx';
-import Reports from './pages/Reports.jsx';
-import Projects from './pages/Projects.jsx';
-import Inventory from './pages/Inventory.jsx';
-import Leads from './pages/Leads.jsx';
-import Visits from './pages/Visits.jsx';
-import Chats from './pages/Chats.jsx';
-import Bookings from './pages/Bookings.jsx';
-import Earnings from './pages/Earnings.jsx';
-import Team from './pages/Team.jsx';
-import HRBusiness from './pages/HRBusiness.jsx';
-import MyLeave from './pages/MyLeave.jsx';
-import Finance from './pages/Finance.jsx';
-import Tickets from './pages/Tickets.jsx';
-import Settings from './pages/Settings.jsx';
-import Portal from './pages/Portal.jsx';
-import SharePage from './pages/SharePage.jsx';
+import ThemeToggle from './components/ThemeToggle.jsx';
+const Login = React.lazy(() => import('./pages/Login.jsx'));
+const Dashboard = React.lazy(() => import('./pages/Dashboard.jsx'));
+const BrokerWorkspace = React.lazy(() => import('./pages/BrokerWorkspace.jsx'));
+const Reports = React.lazy(() => import('./pages/Reports.jsx'));
+const Projects = React.lazy(() => import('./pages/Projects.jsx'));
+const Inventory = React.lazy(() => import('./pages/Inventory.jsx'));
+const Leads = React.lazy(() => import('./pages/Leads.jsx'));
+const Visits = React.lazy(() => import('./pages/Visits.jsx'));
+const Chats = React.lazy(() => import('./pages/Chats.jsx'));
+const Bookings = React.lazy(() => import('./pages/Bookings.jsx'));
+const Earnings = React.lazy(() => import('./pages/Earnings.jsx'));
+const Team = React.lazy(() => import('./pages/Team.jsx'));
+const HRBusiness = React.lazy(() => import('./pages/HRBusiness.jsx'));
+const MyLeave = React.lazy(() => import('./pages/MyLeave.jsx'));
+const Finance = React.lazy(() => import('./pages/Finance.jsx'));
+const Tickets = React.lazy(() => import('./pages/Tickets.jsx'));
+const Settings = React.lazy(() => import('./pages/Settings.jsx'));
+const Portal = React.lazy(() => import('./pages/Portal.jsx'));
+const SharePage = React.lazy(() => import('./pages/SharePage.jsx'));
 import EmiCalculatorModal from './components/EmiCalculatorModal.jsx';
 import ProfileModal from './components/ProfileModal.jsx';
-import RenewSubscriptionModal from './pages/RenewSubscription.jsx';
-import SuperAdminPortal from './pages/superadmin/SuperAdminPortal.jsx';
+const RenewSubscriptionModal = React.lazy(() => import('./pages/RenewSubscription.jsx'));
+const SuperAdminPortal = React.lazy(() => import('./pages/superadmin/SuperAdminPortal.jsx'));
 import ForceChangePasswordModal from './components/ForceChangePasswordModal.jsx';
 
 const NAV = {
@@ -218,7 +220,7 @@ export default function App() {
 }
 
 function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
-  const [me, reloadMe] = useLoad(() => api.get('/api/me'), []);
+  const [me, reloadMe, meError] = useLoad(() => api.get('/api/me'), []);
   const [notifs, reloadN] = useLoad(() => api.get('/api/notifications'), []);
   const [billing, reloadBilling] = useLoad(
     () => api.get('/api/billing/status').catch(() => null),
@@ -230,6 +232,14 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
   const [showRenew, setShowRenew] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  useEffect(() => {
+    const close = (event) => {
+      if (event.key === 'Escape' && !document.querySelector('[role="dialog"]'))
+        setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
   useEffect(() => {
     const t = setInterval(reloadN, 30000);
     return () => clearInterval(t);
@@ -244,7 +254,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
   if (!me)
     return (
       <div className="boot">
-        <Logo size={44} />
+        {meError ? <Loading error={meError} onRetry={reloadMe} /> : <Logo size={44} />}
       </div>
     );
   const role = me.user.role;
@@ -265,6 +275,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
 
   return (
     <div
+      data-role={role}
       className={
         'shell' +
         (adminWorkspace ? ' nivaas-admin-shell' : '') +
@@ -280,7 +291,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
             <small>{adminWorkspace ? 'Real Estate CRM' : me.org.name}</small>
           </div>
         </div>
-        {adminWorkspace && (
+        {
           <button
             className="mobile-sidebar-close"
             aria-label="Close navigation"
@@ -288,7 +299,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
           >
             <Icon name="x" />
           </button>
-        )}
+        }
         <div className="navlist">
           {nav.map(([k, l, ic]) => (
             <button
@@ -306,6 +317,7 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
           ))}
         </div>
         <div className="railfoot">
+          <InstallApp />
           {role === 'sales' && <Availability me={me} reload={reloadMe} say={say} />}
           <button
             type="button"
@@ -322,9 +334,16 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
           </button>
         </div>
       </nav>
+      {sidebarOpen && (
+        <button
+          className="navigation-scrim"
+          aria-label="Dismiss navigation"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
       <main className="work">
         <header className="topbar">
-          {adminWorkspace && (
+          {
             <button
               className="iconbtn dashboard-menu-button"
               aria-label="Open navigation"
@@ -333,11 +352,12 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
             >
               <Icon name="menu" />
             </button>
-          )}
+          }
           <div style={{ minWidth: 0 }}>
             <h1>{role === 'broker' && page === 'dashboard' ? 'Broker workspace' : TITLES[page]}</h1>
           </div>
           <div className="spacer" />
+          <ThemeToggle />
           {billing && (billing.plan_type === 'trial' || billing.is_expired) && (
             <button
               type="button"
@@ -482,34 +502,38 @@ function Shell({ route, go, say, toast, onLogout, onSwitchRole }) {
             </button>
           )}
         </header>
-        <div className="content" key={page + route.join('/')}>
-          {page === 'dashboard' &&
-            (role === 'broker' ? <BrokerWorkspace {...props} /> : <Dashboard {...props} />)}
-          {page === 'reports' && <Reports {...props} />}
-          {page === 'projects' && <Projects {...props} />}
-          {page === 'inventory' && <Inventory {...props} />}
-          {page === 'leads' && <Leads {...props} />}
-          {page === 'visits' && <Visits {...props} />}
-          {page === 'chats' && <Chats {...props} />}
-          {page === 'bookings' && <Bookings {...props} />}
-          {page === 'earnings' && <Earnings {...props} />}
-          {page === 'team' && <Team {...props} />}
-          {page === 'hr' && <HRBusiness {...props} />}
-          {page === 'leave' && <MyLeave {...props} />}
-          {page === 'finance' && <Finance {...props} />}
-          {page === 'finance-portal' && <Finance {...props} customer />}
-          {page === 'staff-home' && (
-            <div className="page">
-              <h2>My account</h2>
-              <p>
-                {me.user.name} · {ROLE_LABEL[role]}
-              </p>
-              <p>Use the profile menu to update your account and password.</p>
-            </div>
-          )}
-          {page === 'tickets' && <Tickets {...props} />}
-          {page === 'settings' && <Settings {...props} />}
-          {page === 'portal' && <Portal {...props} />}
+        <div className="content" data-route={page} key={page + route.join('/')}>
+          <LoadBoundary>
+            <React.Suspense fallback={<Loading />}>
+              {page === 'dashboard' &&
+                (role === 'broker' ? <BrokerWorkspace {...props} /> : <Dashboard {...props} />)}
+              {page === 'reports' && <Reports {...props} />}
+              {page === 'projects' && <Projects {...props} />}
+              {page === 'inventory' && <Inventory {...props} />}
+              {page === 'leads' && <Leads {...props} />}
+              {page === 'visits' && <Visits {...props} />}
+              {page === 'chats' && <Chats {...props} />}
+              {page === 'bookings' && <Bookings {...props} />}
+              {page === 'earnings' && <Earnings {...props} />}
+              {page === 'team' && <Team {...props} />}
+              {page === 'hr' && <HRBusiness {...props} />}
+              {page === 'leave' && <MyLeave {...props} />}
+              {page === 'finance' && <Finance {...props} />}
+              {page === 'finance-portal' && <Finance {...props} customer />}
+              {page === 'staff-home' && (
+                <div className="page">
+                  <h2>My account</h2>
+                  <p>
+                    {me.user.name} · {ROLE_LABEL[role]}
+                  </p>
+                  <p>Use the profile menu to update your account and password.</p>
+                </div>
+              )}
+              {page === 'tickets' && <Tickets {...props} />}
+              {page === 'settings' && <Settings {...props} />}
+              {page === 'portal' && <Portal {...props} />}
+            </React.Suspense>
+          </LoadBoundary>
         </div>
       </main>
       {showEmi && <EmiCalculatorModal onClose={() => setShowEmi(false)} say={say} />}

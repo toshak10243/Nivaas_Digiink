@@ -4,6 +4,7 @@ import { createServer } from 'vite';
 // Keep Vite in this process so Windows can close it cleanly after Playwright exits.
 const server = await createServer({
   mode: 'demo',
+  cacheDir: 'node_modules/.vite-e2e',
   server: { host: '127.0.0.1', port: 5188, strictPort: true },
 });
 let exitCode = 1;

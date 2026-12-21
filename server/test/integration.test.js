@@ -4437,6 +4437,237 @@ test('upcoming EMI sends one email and one approved WhatsApp template', async ()
   assert.equal(retriedEmail.status, 'sent');
 });
 
+test(
+  'real browser creates a lead, reloads persisted data and retains its theme',
+  { skip: process.env.TEST_REAL_BROWSER !== '1' },
+  async () => {
+    const { chromium, expect } =
+      await import('../../client/node_modules/@playwright/test/index.mjs');
+    const browser = await chromium.launch({ headless: true });
+    // Isolate this browser client's login quota from the API harness's login tests.
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 },
+      extraHTTPHeaders: { 'X-Forwarded-For': '198.51.100.89' },
+    });
+    try {
+      await page.goto(baseUrl);
+      await page.locator('#l-em').fill(fixtures.users.admin.email);
+      await page.locator('input[type=password]').fill('IntegrationPass123');
+      await page.getByRole('button', { name: 'Sign In to Workspace' }).click();
+      await expect(page.locator('.shell')).toHaveAttribute('data-role', 'admin');
+      await page.evaluate(() => (location.hash = '#/leads'));
+      await page.getByRole('button', { name: 'Add lead', exact: true }).click();
+      await page.locator('#al-n').fill('Persisted browser buyer');
+      await page.locator('#al-p').fill('9922559990');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page).toHaveURL(/NIV-L-\d+/);
+      await page.reload();
+      await expect(page.locator('.content')).toContainText('Persisted browser buyer');
+      await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+      await page.locator('.topbar').getByRole('button', { name: 'Switch to dark mode' }).click();
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect(page.locator('.content')).toContainText('Persisted browser buyer');
+      assert.equal(
+        (
+          await fixturePool.query(
+            "SELECT count(*)::int AS n FROM leads WHERE org_id=$1 AND phone='919922559990'",
+            [fixtures.org.id],
+          )
+        ).rows[0].n,
+        1,
+      );
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test('inventory rejects invalid unblock transitions and notifies the expired hold owner once', async () => {
+  const unit = (
+    await fixturePool.query(
+      `INSERT INTO units (project_id,unit_no,floor,status)
+    VALUES ($1,'TRANSITION-TEST',1,'available') RETURNING id`,
+      [fixtures.project.id],
+    )
+  ).rows[0];
+  const act = (action) =>
+    api(`/api/units/${unit.id}`, { token: tokens.admin, method: 'PATCH', body: { action } });
+  for (const status of ['available', 'booked', 'sold']) {
+    await fixturePool.query('UPDATE units SET status=$2 WHERE id=$1', [unit.id, status]);
+    assert.equal((await act('unblock')).response.status, 409, `unblock must reject ${status}`);
+    assert.equal(
+      (await fixturePool.query('SELECT status FROM units WHERE id=$1', [unit.id])).rows[0].status,
+      status,
+    );
+  }
+  await fixturePool.query("UPDATE units SET status='available' WHERE id=$1", [unit.id]);
+  assert.equal((await act('block')).response.status, 200);
+  assert.equal((await act('unblock')).response.status, 200);
+  await fixturePool.query(
+    `UPDATE units SET status='hold',hold_by=$2,hold_until=now()-interval '1 minute' WHERE id=$1`,
+    [unit.id, fixtures.users.salesOne.id],
+  );
+  const { expireHolds } = await import('../src/services/jobs.js');
+  await expireHolds();
+  await expireHolds();
+  const held = (await fixturePool.query('SELECT status,hold_by FROM units WHERE id=$1', [unit.id]))
+    .rows[0];
+  assert.deepEqual(held, { status: 'available', hold_by: null });
+  const notifications = await fixturePool.query(
+    "SELECT id FROM notifications WHERE user_id=$1 AND body LIKE '%TRANSITION-TEST expired%'",
+    [fixtures.users.salesOne.id],
+  );
+  assert.equal(notifications.rowCount, 1);
+});
+
+test('reminders use outstanding balances, advance past 300 items and recover interrupted reservations', async () => {
+  const customer = (
+    await fixturePool.query(
+      `INSERT INTO users (org_id,role,name,email,password_hash,active)
+    VALUES ($1,'customer','Reminder Regression','reminder-regression@integration.test','unused',false) RETURNING id`,
+      [fixtures.org.id],
+    )
+  ).rows[0];
+  const unit = (
+    await fixturePool.query(
+      `INSERT INTO units (project_id,unit_no,floor,status) VALUES ($1,'REMINDER-REGRESSION',1,'booked') RETURNING id`,
+      [fixtures.project.id],
+    )
+  ).rows[0];
+  const lead = (
+    await fixturePool.query(
+      `INSERT INTO leads (org_id,project_id,unit_id,name,phone,stage)
+    VALUES ($1,$2,$3,'Reminder Regression','919922334455','booked') RETURNING id`,
+      [fixtures.org.id, fixtures.project.id, unit.id],
+    )
+  ).rows[0];
+  const booking = (
+    await fixturePool.query(
+      `INSERT INTO bookings (org_id,unit_id,customer_id,lead_id,deal_value,status)
+    VALUES ($1,$2,$3,$4,301000,'booked') RETURNING id`,
+      [fixtures.org.id, unit.id, customer.id, lead.id],
+    )
+  ).rows[0];
+  const plan = (
+    await fixturePool.query(
+      `INSERT INTO finance_plans (org_id,name,months,annual_rate,down_payment_pct)
+    VALUES ($1,'Reminder regression',301,0,0) RETURNING id`,
+      [fixtures.org.id],
+    )
+  ).rows[0];
+  const loan = (
+    await fixturePool.query(
+      `INSERT INTO finance_loans
+    (org_id,booking_id,customer_id,plan_id,applicant_name,applicant_phone,applicant_email,sensitive_data,sale_value,down_payment,principal,annual_rate,months,total_interest,total_due,first_due_date)
+    VALUES ($1,$2,$3,$4,'Reminder Regression','919922334455','reminder-regression@integration.test','unused',301000,0,301000,0,301,0,301000,current_date-1) RETURNING id`,
+      [fixtures.org.id, booking.id, customer.id, plan.id],
+    )
+  ).rows[0];
+  await fixturePool.query(
+    `INSERT INTO finance_installments (loan_id,installment_no,due_date,principal_due,interest_due,amount_due)
+    SELECT $1,n,current_date-1,1000,0,1000 FROM generate_series(1,301) n`,
+    [loan.id],
+  );
+  const installments = (
+    await fixturePool.query('SELECT id FROM finance_installments WHERE loan_id=$1 ORDER BY id', [
+      loan.id,
+    ])
+  ).rows;
+  const receipt = (
+    await fixturePool.query(
+      `INSERT INTO finance_receipts (org_id,loan_id,amount,paid_on,mode)
+    VALUES ($1,$2,400,current_date,'UPI') RETURNING id`,
+      [fixtures.org.id, loan.id],
+    )
+  ).rows[0];
+  await fixturePool.query(
+    `INSERT INTO finance_allocations (receipt_id,installment_id,principal_amount,interest_amount)
+    VALUES ($1,$2,400,0)`,
+    [receipt.id, installments[0].id],
+  );
+  const { financeEmiReminders } = await import('../src/services/jobs.js');
+  await financeEmiReminders();
+  await financeEmiReminders();
+  const delivered = await fixturePool.query(
+    `SELECT d.id FROM finance_reminder_deliveries d JOIN finance_installments i ON i.id=d.installment_id
+    WHERE i.loan_id=$1 AND d.channel='in_app' AND d.status='sent'`,
+    [loan.id],
+  );
+  assert.equal(
+    delivered.rowCount,
+    301,
+    'completed older installments must not starve the next page',
+  );
+  const notices = (
+    await fixturePool.query(
+      "SELECT body FROM notifications WHERE user_id=$1 AND body LIKE '%600.00 outstanding%'",
+      [customer.id],
+    )
+  ).rows;
+  assert.equal(
+    notices.length,
+    1,
+    'part-paid installment reminder must use the effective remaining balance',
+  );
+  await fixturePool.query(
+    `UPDATE finance_reminder_deliveries SET status=CASE WHEN channel='email' THEN 'reserved' ELSE 'sending' END,
+    updated_at=now()-interval '20 minutes' WHERE installment_id=$1 AND channel IN ('email','whatsapp')`,
+    [installments[0].id],
+  );
+  await financeEmiReminders();
+  const rows = (
+    await fixturePool.query(
+      "SELECT id,channel,status FROM finance_reminder_deliveries WHERE installment_id=$1 AND channel IN ('email','whatsapp') ORDER BY channel",
+      [installments[0].id],
+    )
+  ).rows;
+  assert.equal(
+    rows[0].status,
+    'skipped',
+    'abandoned unsent reservation should be reclaimed and re-evaluated',
+  );
+  assert.equal(rows[1].status, 'uncertain', 'a started send must not be blindly repeated');
+  const reviewPath = `/api/finance/reminders/${rows[1].id}/review`;
+  assert.equal(
+    (
+      await api(reviewPath, {
+        token: tokens.salesOne,
+        method: 'POST',
+        body: { action: 'retry', note: 'test' },
+      })
+    ).response.status,
+    403,
+  );
+  assert.equal(
+    (
+      await api(reviewPath, {
+        token: tokens.admin,
+        method: 'POST',
+        body: { action: 'retry', note: 'test' },
+      })
+    ).response.status,
+    400,
+  );
+  const reviewed = await api(reviewPath, {
+    token: tokens.admin,
+    method: 'POST',
+    body: { action: 'confirmed_sent', note: 'Provider delivery confirmed', provider_checked: true },
+  });
+  assert.equal(reviewed.response.status, 200, JSON.stringify(reviewed.data));
+  assert.equal(reviewed.data.status, 'sent');
+  assert.equal(
+    (
+      await api(reviewPath, {
+        token: tokens.admin,
+        method: 'POST',
+        body: { action: 'retry', note: 'already handled', provider_checked: true },
+      })
+    ).response.status,
+    409,
+  );
+});
+
 test('finance partial payments, settlements and newest-first reversals preserve an auditable ledger', async () => {
   const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const tomorrow = new Date(Date.now() + 330 * 60_000 + 86_400_000).toISOString().slice(0, 10);

@@ -371,7 +371,12 @@ _Estimate only. Final loan terms subject to bank approval._`;
               <b>
                 <Icon
                   name="wa"
-                  style={{ width: 16, height: 16, verticalAlign: -2, color: '#25D366' }}
+                  style={{
+                    width: 16,
+                    height: 16,
+                    verticalAlign: -2,
+                    color: 'light-dark(#25D366, #8ee8af)',
+                  }}
                 />{' '}
                 Send Loan Quote to Client
               </b>

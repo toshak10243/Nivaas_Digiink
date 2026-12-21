@@ -73,7 +73,7 @@ export default function Portal({ me, go, say }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
               className="ai-badge"
-              style={{ background: 'rgba(59,130,246,0.15)', color: '#2563eb' }}
+              style={{ background: 'rgba(59,130,246,0.15)', color: 'light-dark(#2563eb, #ababab)' }}
             >
               <Icon name="shield" style={{ width: 14, height: 14 }} />
               Buyer Handover Room
@@ -606,7 +606,7 @@ function Home({ b, me, go, say, onChange, tickets }) {
                 className="visit-badge"
                 style={{
                   background: 'rgba(245,158,11,0.15)',
-                  color: '#b45309',
+                  color: 'light-dark(#b45309, #d8a67f)',
                   fontWeight: 700,
                   fontSize: 13,
                 }}

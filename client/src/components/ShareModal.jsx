@@ -310,7 +310,12 @@ export default function ShareModal({
               <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink)' }}>
                 <Icon
                   name="wa"
-                  style={{ width: 15, height: 15, verticalAlign: -2, color: '#25D366' }}
+                  style={{
+                    width: 15,
+                    height: 15,
+                    verticalAlign: -2,
+                    color: 'light-dark(#25D366, #8ee8af)',
+                  }}
                 />{' '}
                 Send Directly to WhatsApp Number:
               </span>

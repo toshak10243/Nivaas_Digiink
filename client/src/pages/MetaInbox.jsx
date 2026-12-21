@@ -9,13 +9,16 @@ export default function MetaInbox({ me, say, go }) {
   const [thread, setThread] = useState(null);
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
+  const [listError, setListError] = useState('');
+  const [threadError, setThreadError] = useState('');
   const refresh = async () => {
     try {
       const rows = await api.get('/api/meta-inbox');
       setItems(rows);
+      setListError('');
       setActive((current) => current || rows[0]?.id || '');
     } catch (error) {
-      say(error.message);
+      setListError(error.message);
     }
   };
   const loadThread = async (id) => {
@@ -25,8 +28,9 @@ export default function MetaInbox({ me, say, go }) {
     }
     try {
       setThread(await api.get(`/api/meta-inbox/${id}`));
+      setThreadError('');
     } catch (error) {
-      say(error.message);
+      setThreadError(error.message);
     }
   };
   useEffect(() => {
@@ -57,7 +61,7 @@ export default function MetaInbox({ me, say, go }) {
   if (!items)
     return (
       <div className="page">
-        <Loading />
+        <Loading error={listError} onRetry={refresh} />
       </div>
     );
   return (
@@ -109,7 +113,7 @@ export default function MetaInbox({ me, say, go }) {
         <section className="ichat" />
       ) : !thread || thread.id !== active ? (
         <section className="ichat">
-          <Loading />
+          <Loading error={threadError} onRetry={() => loadThread(active)} />
         </section>
       ) : (
         <section className="ichat">

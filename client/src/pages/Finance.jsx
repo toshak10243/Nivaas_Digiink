@@ -208,6 +208,7 @@ function BusinessFinance({ me, say }) {
           <div className="card-b muted">Create an EMI plan to register a financed sale.</div>
         )}
       </div>
+      {admin && <ReminderReview say={say} />}
       {planOpen && (
         <PlanModal
           say={say}
@@ -268,6 +269,142 @@ function BusinessFinance({ me, say }) {
         </Modal>
       )}
     </div>
+  );
+}
+
+function ReminderReview({ say }) {
+  const [rows, reload, error] = useLoad(() => api.get('/api/finance/reminders'), []);
+  const [selected, setSelected] = useState(null);
+  const [note, setNote] = useState('');
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const review = async (action) => {
+    setBusy(true);
+    try {
+      await api.post(`/api/finance/reminders/${selected.id}/review`, {
+        action,
+        note,
+        provider_checked: checked,
+      });
+      setSelected(null);
+      reload();
+      say(
+        action === 'retry'
+          ? 'Reminder queued for the next scheduled run.'
+          : 'Delivery marked as confirmed.',
+      );
+    } catch (err) {
+      say(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card">
+      <div className="card-h">
+        <Icon name="bell" />
+        <h3>Reminder delivery</h3>
+        <button className="btn sm ghost" style={{ marginLeft: 'auto' }} onClick={reload}>
+          Refresh
+        </button>
+      </div>
+      {!rows ? (
+        <Loading error={error} onRetry={reload} />
+      ) : rows.length === 0 ? (
+        <div className="card-b muted">No failed or uncertain reminders to review.</div>
+      ) : (
+        <div className="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Channel</th>
+                <th>Status</th>
+                <th>Details</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td>
+                    <b>{row.applicant_name}</b>
+                    <div className="muted">{row.unit_no}</div>
+                  </td>
+                  <td>{row.channel}</td>
+                  <td>
+                    <span className="pill">{row.status}</span>
+                  </td>
+                  <td style={{ maxWidth: 360, whiteSpace: 'normal' }}>{row.error}</td>
+                  <td>
+                    <button
+                      className="btn sm"
+                      onClick={() => {
+                        setSelected(row);
+                        setNote('');
+                        setChecked(false);
+                      }}
+                    >
+                      Review
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {selected && (
+        <Modal
+          title="Review reminder delivery"
+          onClose={() => !busy && setSelected(null)}
+          footer={
+            <>
+              <button
+                className="btn"
+                disabled={busy || !note.trim() || (selected.status === 'uncertain' && !checked)}
+                onClick={() => review('confirmed_sent')}
+              >
+                Mark delivered
+              </button>
+              <button
+                className="btn sun"
+                disabled={busy || !note.trim() || (selected.status === 'uncertain' && !checked)}
+                onClick={() => review('retry')}
+              >
+                {busy ? 'Saving…' : 'Queue retry'}
+              </button>
+            </>
+          }
+        >
+          <p>
+            {selected.applicant_name} · {selected.unit_no} · {selected.channel}
+          </p>
+          <p className="muted">
+            Check your provider’s delivery history. An interrupted send may already have reached the
+            customer. A retry sends another reminder only if this installment is still eligible.
+          </p>
+          {selected.status === 'uncertain' && (
+            <label className="checkrow">
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={(event) => setChecked(event.target.checked)}
+              />
+              I checked provider delivery history.
+            </label>
+          )}
+          <Field label="Review note">
+            <textarea
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              maxLength={1000}
+              placeholder="Record what you checked and why this action is needed"
+            />
+          </Field>
+        </Modal>
+      )}
+    </section>
   );
 }
 

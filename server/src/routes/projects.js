@@ -823,12 +823,24 @@ r.patch(
       if (!released) throw fail(409, 'Unit is not held by you or has already changed');
     } else if (action === 'block' || action === 'unblock') {
       if (req.user.role !== 'admin') throw fail(403, 'Admins only');
-      if (action === 'block' && !['available', 'hold'].includes(u.status))
-        throw fail(409, 'Only available units can be blocked');
-      await q(
-        `UPDATE units SET status = $2, hold_by = NULL, hold_until = NULL, updated_at = now() WHERE id = $1`,
-        [u.id, action === 'block' ? 'blocked' : 'available'],
+      const changed = await one(
+        `UPDATE units SET status = $2, hold_by = NULL, hold_until = NULL, updated_at = now()
+         WHERE id = $1 AND status = ANY($3::text[])
+           AND NOT EXISTS (SELECT 1 FROM bookings WHERE unit_id=$1 AND status <> 'cancelled')
+         RETURNING id`,
+        [
+          u.id,
+          action === 'block' ? 'blocked' : 'available',
+          action === 'block' ? ['available', 'hold'] : ['blocked'],
+        ],
       );
+      if (!changed)
+        throw fail(
+          409,
+          action === 'block'
+            ? 'Only available or held units without a booking can be blocked'
+            : 'Only blocked units without a booking can be made available',
+        );
     } else if (req.user.role === 'admin') {
       if (unit_type_id) {
         const type = await one(`SELECT 1 FROM unit_types WHERE id = $1 AND project_id = $2`, [

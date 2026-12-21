@@ -1,6 +1,10 @@
+import InstallApp from '../../components/InstallApp.jsx';
 import React, { useState, useEffect, useCallback } from 'react';
 import logoImg from '../../assets/logo.png';
 import { money } from '../../lib/format.js';
+import ThemeToggle from '../../components/ThemeToggle.jsx';
+import { Loading } from '../../components/ui.jsx';
+import ConsoleCharts from './ConsoleCharts.jsx';
 import './superadmin-console.css';
 
 const SA_TOKEN_KEY = 'nivaas_superadmin_token';
@@ -618,10 +622,16 @@ const getRouteFromHash = () => {
 export default function SuperAdminPortal() {
   const [authed, setAuthed] = useState(saApi.isLoggedIn());
   const [routeState, setRouteState] = useState(getRouteFromHash);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const currentPage = routeState.page;
   const currentTenantId = routeState.id;
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [currentPage]);
 
   const setCurrentPage = useCallback((page, id = null) => {
+    setSidebarOpen(false);
     setRouteState({ page, id });
     if (page === 'clients-new') {
       window.location.hash = '#/clients/new';
@@ -690,13 +700,14 @@ export default function SuperAdminPortal() {
   const loadAll = useCallback(async () => {
     if (!authed) return;
     setLoading(true);
+    setLoadError('');
     try {
       const [m, t, p, pl, st] = await Promise.all([
-        saApi.getMetrics().catch(() => null),
-        saApi.getTenants().catch(() => ({ tenants: [] })),
-        saApi.getPayments().catch(() => ({ payments: [] })),
-        saApi.getPlans().catch(() => ({ plans: [] })),
-        saApi.getSettings().catch(() => ({ settings: {} })),
+        saApi.getMetrics(),
+        saApi.getTenants(),
+        saApi.getPayments(),
+        saApi.getPlans(),
+        saApi.getSettings(),
       ]);
       setMetrics(m);
       setTenants(t?.tenants || []);
@@ -704,6 +715,7 @@ export default function SuperAdminPortal() {
       setPlans(pl?.plans || []);
       setSettings(st?.settings || {});
     } catch (err) {
+      setLoadError(err.message || 'Failed to load the platform console');
       say(err.message || 'Failed to load master console');
     } finally {
       setLoading(false);
@@ -749,7 +761,14 @@ export default function SuperAdminPortal() {
   });
 
   return (
-    <div className="nc-wrap">
+    <div className={'nc-wrap' + (sidebarOpen ? ' nc-sidebar-open' : '')}>
+      {sidebarOpen && (
+        <button
+          className="navigation-scrim"
+          aria-label="Dismiss platform navigation"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
       {/* Toast Alert */}
       {toast && (
         <div
@@ -758,8 +777,8 @@ export default function SuperAdminPortal() {
             bottom: 24,
             right: 24,
             zIndex: 99999,
-            background: '#0F172A',
-            color: '#FFFFFF',
+            background: 'light-dark(#0F172A, #161616)',
+            color: 'light-dark(#FFFFFF, #f5f5f5)',
             padding: '12px 20px',
             borderRadius: 8,
             boxShadow: '0 8px 30px rgba(0,0,0,0.3)',
@@ -797,7 +816,7 @@ export default function SuperAdminPortal() {
         </div>
 
         {/* Navigation Items */}
-        <nav className="nc-nav-list">
+        <nav className="nc-nav-list" aria-label="Platform">
           <button
             className={`nc-nav-item ${currentPage === 'dashboard' ? 'active' : ''}`}
             onClick={() => setCurrentPage('dashboard')}
@@ -822,7 +841,7 @@ export default function SuperAdminPortal() {
             {Icons.payments}
             <span>Payments</span>
             {pendingPayments.length > 0 && (
-              <span className="nc-badge" style={{ background: '#D93025' }}>
+              <span className="nc-badge" style={{ background: 'light-dark(#D93025, #161616)' }}>
                 {pendingPayments.length}
               </span>
             )}
@@ -847,12 +866,13 @@ export default function SuperAdminPortal() {
 
         {/* Sidebar Footer User Card */}
         <div className="nc-sidebar-foot">
+          <InstallApp />
           <div className="nc-user-card">
             <div className="nc-user-avatar">DA</div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div
                 style={{
-                  color: '#FFFFFF',
+                  color: 'var(--ink)',
                   fontSize: 13,
                   fontWeight: 700,
                   whiteSpace: 'nowrap',
@@ -862,7 +882,9 @@ export default function SuperAdminPortal() {
               >
                 Nivaas Admin
               </div>
-              <div style={{ color: '#60A5FA', fontSize: 11, fontWeight: 600 }}>Master Admin</div>
+              <div style={{ color: 'light-dark(#60A5FA, #ababab)', fontSize: 11, fontWeight: 600 }}>
+                Master Admin
+              </div>
             </div>
           </div>
 
@@ -887,6 +909,23 @@ export default function SuperAdminPortal() {
       <div className="nc-main">
         {/* Top Header */}
         <header className="nc-topbar">
+          <button
+            className="iconbtn nc-menu-toggle"
+            aria-label="Open platform navigation"
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+            >
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
           <div>
             <div className="nc-breadcrumb">
               <span
@@ -937,9 +976,12 @@ export default function SuperAdminPortal() {
 
           {/* Right Clock & Master Pill */}
           <div className="nc-topbar-right">
+            <ThemeToggle />
             <div className="nc-clock-badge">
-              <span style={{ display: 'flex', color: '#5F6368' }}>{Icons.clock}</span>
-              <span>{timeStr || '18 Nov 2026 • 03:16:32 PM'}</span>
+              <span style={{ display: 'flex', color: 'light-dark(#5F6368, #ababab)' }}>
+                {Icons.clock}
+              </span>
+              <span>{timeStr || '—'}</span>
             </div>
             <span className="nc-master-pill">Master Console</span>
             <div className="nc-user-avatar" style={{ width: 32, height: 32, fontSize: 12 }}>
@@ -949,42 +991,206 @@ export default function SuperAdminPortal() {
         </header>
 
         {/* Content Body */}
-        <div className="nc-content">
-          <div className="nc-page">
-            {/* PAGE 1: DASHBOARD (Screenshot 1 match) */}
-            {currentPage === 'dashboard' && (
-              <>
-                {/* Hero Alert Box */}
-                <div className="nc-hero-box">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                    <div
-                      style={{
-                        width: 44,
-                        height: 44,
-                        borderRadius: 12,
-                        background: '#E8F0FE',
-                        color: '#1A73E8',
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      {Icons.shield}
-                    </div>
-                    <div>
-                      <h2 style={{ fontSize: 18, fontWeight: 800, color: '#202124', margin: 0 }}>
-                        Super Admin Infrastructure Console
-                      </h2>
-                      <div style={{ fontSize: 13, color: '#5F6368', marginTop: 2 }}>
-                        Logged in as Nivaas Admin &bull; Monitoring all tenant instances &amp;
-                        subscriptions
+        <div className="nc-content" data-route={currentPage}>
+          {loadError && <Loading error={loadError} onRetry={loadAll} />}
+          {!loadError && (
+            <div className="nc-page">
+              {/* PAGE 1: DASHBOARD (Screenshot 1 match) */}
+              {currentPage === 'dashboard' && (
+                <>
+                  {/* Hero Alert Box */}
+                  <div className="nc-hero-box">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                      <div
+                        style={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: 12,
+                          background: 'light-dark(#E8F0FE, #111111)',
+                          color: 'light-dark(#1A73E8, #ababab)',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
+                        {Icons.shield}
                       </div>
+                      <div>
+                        <h2
+                          style={{
+                            fontSize: 18,
+                            fontWeight: 800,
+                            color: 'light-dark(#202124, #e4e4e4)',
+                            margin: 0,
+                          }}
+                        >
+                          Super Admin Infrastructure Console
+                        </h2>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            color: 'light-dark(#5F6368, #ababab)',
+                            marginTop: 2,
+                          }}
+                        >
+                          Logged in as Nivaas Admin &bull; Monitoring all tenant instances &amp;
+                          subscriptions
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 10 }}>
+                      <button
+                        className="nc-btn"
+                        onClick={loadAll}
+                        disabled={loading}
+                        title="Refresh"
+                      >
+                        {Icons.refresh}
+                      </button>
+                      <button
+                        className="nc-btn nc-btn-primary"
+                        onClick={() => setCurrentPage('clients-new')}
+                      >
+                        {Icons.plus}
+                        <span>+ Add New Client</span>
+                      </button>
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 10 }}>
-                    <button className="nc-btn" onClick={loadAll} disabled={loading} title="Refresh">
-                      {Icons.refresh}
-                    </button>
+                  {/* 5 Stats Cards Grid */}
+                  <div className="nc-stats-grid">
+                    <div className="nc-kpi-card">
+                      <div className="nc-kpi-header">
+                        <span className="nc-kpi-label">ACTIVE INSTANCES</span>
+                        <div
+                          className="nc-icon-badge"
+                          style={{
+                            background: 'light-dark(#E6F4EA, #0a0a0a)',
+                            color: 'light-dark(#1E8E3E, #8ac49b)',
+                          }}
+                        >
+                          {Icons.check}
+                        </div>
+                      </div>
+                      <div className="nc-kpi-val">
+                        {metrics?.tenants?.active_tenants ?? tenants.length}
+                      </div>
+                      <div className="nc-kpi-sub">Out of {tenants.length} total tenants</div>
+                    </div>
+
+                    <div className="nc-kpi-card">
+                      <div className="nc-kpi-header">
+                        <span className="nc-kpi-label">EXPIRING SOON</span>
+                        <div
+                          className="nc-icon-badge"
+                          style={{
+                            background: 'light-dark(#FEF7E0, #0a0a0a)',
+                            color: 'light-dark(#B06000, #d6ac7a)',
+                          }}
+                        >
+                          {Icons.alert}
+                        </div>
+                      </div>
+                      <div className="nc-kpi-val">
+                        {
+                          tenants.filter(
+                            (tenant) =>
+                              ['active', 'trial'].includes(tenant.subscription_status) &&
+                              Date.parse(tenant.subscription_ends_at) > Date.now() &&
+                              Date.parse(tenant.subscription_ends_at) <= Date.now() + 7 * 86400000,
+                          ).length
+                        }
+                      </div>
+                      <div className="nc-kpi-sub">Renewal within 7 days</div>
+                    </div>
+
+                    <div className="nc-kpi-card">
+                      <div className="nc-kpi-header">
+                        <span className="nc-kpi-label">PAYMENTS TO REVIEW</span>
+                        <div
+                          className="nc-icon-badge"
+                          style={{
+                            background: 'light-dark(#FEF7E0, #0a0a0a)',
+                            color: 'light-dark(#B06000, #d6ac7a)',
+                          }}
+                        >
+                          {Icons.hourglass}
+                        </div>
+                      </div>
+                      <div className="nc-kpi-val">
+                        {metrics?.pendingPaymentsCount ?? pendingPayments.length}
+                      </div>
+                      <div className="nc-kpi-sub">Proofs awaiting approval</div>
+                    </div>
+
+                    <div className="nc-kpi-card">
+                      <div className="nc-kpi-header">
+                        <span className="nc-kpi-label">LOCKED ACCOUNTS</span>
+                        <div
+                          className="nc-icon-badge"
+                          style={{
+                            background: 'light-dark(#FCE8E6, #111111)',
+                            color: 'light-dark(#D93025, #eb938e)',
+                          }}
+                        >
+                          {Icons.lock}
+                        </div>
+                      </div>
+                      <div className="nc-kpi-val">{metrics?.tenants?.expired_tenants || 0}</div>
+                      <div className="nc-kpi-sub">Access restricted</div>
+                    </div>
+
+                    <div className="nc-kpi-card">
+                      <div className="nc-kpi-header">
+                        <span className="nc-kpi-label">APPROVED REVENUE</span>
+                        <div
+                          className="nc-icon-badge"
+                          style={{
+                            background: 'light-dark(#E8F0FE, #111111)',
+                            color: 'light-dark(#1A73E8, #ababab)',
+                          }}
+                        >
+                          {Icons.rupee}
+                        </div>
+                      </div>
+                      <div className="nc-kpi-val" style={{ fontSize: 24 }}>
+                        {money(metrics?.totalRevenue ?? 0)}
+                      </div>
+                      <div className="nc-kpi-sub">All-time approved collections</div>
+                    </div>
+                  </div>
+
+                  <ConsoleCharts payments={payments} tenants={tenants} />
+                </>
+              )}
+
+              {/* PAGE 2: CLIENTS / TENANTS (Screenshot 2 match) */}
+              {currentPage === 'clients' && (
+                <>
+                  {/* Header Row */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    <div>
+                      <h2
+                        style={{
+                          fontSize: 22,
+                          fontWeight: 800,
+                          color: 'light-dark(#202124, #e4e4e4)',
+                          margin: '0 0 4px 0',
+                        }}
+                      >
+                        Tenant Directory &amp; Provisioning
+                      </h2>
+                      <div style={{ color: 'light-dark(#5F6368, #ababab)', fontSize: 14 }}>
+                        Manage multi-tenant isolated databases, subscriptions, and subdomains
+                      </div>
+                    </div>
+
                     <button
                       className="nc-btn nc-btn-primary"
                       onClick={() => setCurrentPage('clients-new')}
@@ -993,641 +1199,381 @@ export default function SuperAdminPortal() {
                       <span>+ Add New Client</span>
                     </button>
                   </div>
-                </div>
 
-                {/* 5 Stats Cards Grid */}
-                <div className="nc-stats-grid">
-                  <div className="nc-kpi-card">
-                    <div className="nc-kpi-header">
-                      <span className="nc-kpi-label">ACTIVE INSTANCES</span>
-                      <div
-                        className="nc-icon-badge"
-                        style={{ background: '#E6F4EA', color: '#1E8E3E' }}
-                      >
-                        {Icons.check}
-                      </div>
-                    </div>
-                    <div className="nc-kpi-val">
-                      {metrics?.tenants?.active_tenants ?? tenants.length}
-                    </div>
-                    <div className="nc-kpi-sub">Out of {tenants.length} total tenants</div>
-                  </div>
-
-                  <div className="nc-kpi-card">
-                    <div className="nc-kpi-header">
-                      <span className="nc-kpi-label">EXPIRING SOON</span>
-                      <div
-                        className="nc-icon-badge"
-                        style={{ background: '#FEF7E0', color: '#B06000' }}
-                      >
-                        {Icons.alert}
-                      </div>
-                    </div>
-                    <div className="nc-kpi-val">0</div>
-                    <div className="nc-kpi-sub">Renewal within 7 days</div>
-                  </div>
-
-                  <div className="nc-kpi-card">
-                    <div className="nc-kpi-header">
-                      <span className="nc-kpi-label">GRACE PERIOD</span>
-                      <div
-                        className="nc-icon-badge"
-                        style={{ background: '#FEF7E0', color: '#B06000' }}
-                      >
-                        {Icons.hourglass}
-                      </div>
-                    </div>
-                    <div className="nc-kpi-val">0</div>
-                    <div className="nc-kpi-sub">Overdue renewal window</div>
-                  </div>
-
-                  <div className="nc-kpi-card">
-                    <div className="nc-kpi-header">
-                      <span className="nc-kpi-label">LOCKED ACCOUNTS</span>
-                      <div
-                        className="nc-icon-badge"
-                        style={{ background: '#FCE8E6', color: '#D93025' }}
-                      >
-                        {Icons.lock}
-                      </div>
-                    </div>
-                    <div className="nc-kpi-val">{metrics?.tenants?.expired_tenants || 0}</div>
-                    <div className="nc-kpi-sub">Access restricted</div>
-                  </div>
-
-                  <div className="nc-kpi-card">
-                    <div className="nc-kpi-header">
-                      <span className="nc-kpi-label">MONTHLY REVENUE</span>
-                      <div
-                        className="nc-icon-badge"
-                        style={{ background: '#E8F0FE', color: '#1A73E8' }}
-                      >
-                        {Icons.rupee}
-                      </div>
-                    </div>
-                    <div className="nc-kpi-val" style={{ fontSize: 24 }}>
-                      {money(metrics?.totalRevenue || 194987)}
-                    </div>
-                    <div className="nc-kpi-sub">Collections this month</div>
-                  </div>
-                </div>
-
-                {/* 2 Graphs Row */}
-                <div className="nc-charts-grid">
-                  {/* Revenue Trend Chart Card */}
-                  <div className="nc-card">
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        marginBottom: 20,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <div
-                          style={{ width: 4, height: 16, background: '#1A73E8', borderRadius: 2 }}
-                        />
-                        <span style={{ color: '#1A73E8', display: 'flex' }}>{Icons.chart}</span>
-                        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#202124' }}>
-                          Revenue &amp; Collections Trend
-                        </h3>
-                      </div>
-                      <span className="nc-pill nc-pill-green" style={{ fontSize: 11 }}>
-                        ~ Monthly Metrics
-                      </span>
-                    </div>
-
-                    {/* SVG Line Chart */}
-                    <div style={{ height: 220, position: 'relative' }}>
-                      <svg
-                        width="100%"
-                        height="100%"
-                        viewBox="0 0 500 200"
-                        preserveAspectRatio="none"
-                      >
-                        <line
-                          x1="50"
-                          y1="20"
-                          x2="480"
-                          y2="20"
-                          stroke="#E0E3E7"
-                          strokeDasharray="3 3"
-                        />
-                        <text x="10" y="24" fill="#5F6368" fontSize="10">
-                          ₹200k
-                        </text>
-
-                        <line
-                          x1="50"
-                          y1="70"
-                          x2="480"
-                          y2="70"
-                          stroke="#E0E3E7"
-                          strokeDasharray="3 3"
-                        />
-                        <text x="10" y="74" fill="#5F6368" fontSize="10">
-                          ₹150k
-                        </text>
-
-                        <line
-                          x1="50"
-                          y1="120"
-                          x2="480"
-                          y2="120"
-                          stroke="#E0E3E7"
-                          strokeDasharray="3 3"
-                        />
-                        <text x="10" y="124" fill="#5F6368" fontSize="10">
-                          ₹100k
-                        </text>
-
-                        <line
-                          x1="50"
-                          y1="170"
-                          x2="480"
-                          y2="170"
-                          stroke="#E0E3E7"
-                          strokeDasharray="3 3"
-                        />
-                        <text x="10" y="174" fill="#5F6368" fontSize="10">
-                          ₹0k
-                        </text>
-
-                        <circle
-                          cx="260"
-                          cy="50"
-                          r="5"
-                          fill="#1A73E8"
-                          stroke="#FFFFFF"
-                          strokeWidth="2"
-                        />
-                      </svg>
-                      <div
-                        style={{
-                          textAlign: 'center',
-                          fontSize: 11,
-                          color: '#5F6368',
-                          marginTop: 4,
-                        }}
-                      >
-                        Nov 2026
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Donut Chart Card */}
-                  <div className="nc-card">
-                    <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 20 }}
-                    >
-                      <div
-                        style={{ width: 4, height: 16, background: '#1E8E3E', borderRadius: 2 }}
-                      />
-                      <span style={{ color: '#1E8E3E', display: 'flex' }}>{Icons.donut}</span>
-                      <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#202124' }}>
-                        Subscription Status Health
-                      </h3>
-                    </div>
-
-                    <div
-                      style={{
-                        height: 220,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <svg width="140" height="140" viewBox="0 0 40 40">
-                        <circle
-                          cx="20"
-                          cy="20"
-                          r="15.915"
-                          fill="transparent"
-                          stroke="#E0E3E7"
-                          strokeWidth="5"
-                        />
-                        <circle
-                          cx="20"
-                          cy="20"
-                          r="15.915"
-                          fill="transparent"
-                          stroke="#1E8E3E"
-                          strokeWidth="5"
-                          strokeDasharray="100 0"
-                          strokeDashoffset="25"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          color: '#1E8E3E',
-                          marginTop: 12,
-                        }}
-                      >
-                        <span
+                  {/* Filter Row */}
+                  <div className="nc-card" style={{ padding: 16 }}>
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                      <div style={{ flex: 1, position: 'relative' }}>
+                        <input
+                          type="text"
+                          placeholder="Search tenant name, code, domain, or email..."
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
                           style={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: '50%',
-                            background: '#1E8E3E',
+                            width: '100%',
+                            padding: '10px 14px',
+                            borderRadius: 8,
+                            border: '1px solid #DADCE0',
+                            fontSize: 13.5,
+                            outline: 'none',
                           }}
                         />
-                        <span>Active 100%</span>
                       </div>
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
 
-            {/* PAGE 2: CLIENTS / TENANTS (Screenshot 2 match) */}
-            {currentPage === 'clients' && (
-              <>
-                {/* Header Row */}
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'flex-start',
-                  }}
-                >
-                  <div>
-                    <h2
-                      style={{
-                        fontSize: 22,
-                        fontWeight: 800,
-                        color: '#202124',
-                        margin: '0 0 4px 0',
-                      }}
-                    >
-                      Tenant Directory &amp; Provisioning
-                    </h2>
-                    <div style={{ color: '#5F6368', fontSize: 14 }}>
-                      Manage multi-tenant isolated databases, subscriptions, and subdomains
-                    </div>
-                  </div>
-
-                  <button
-                    className="nc-btn nc-btn-primary"
-                    onClick={() => setCurrentPage('clients-new')}
-                  >
-                    {Icons.plus}
-                    <span>+ Add New Client</span>
-                  </button>
-                </div>
-
-                {/* Filter Row */}
-                <div className="nc-card" style={{ padding: 16 }}>
-                  <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                    <div style={{ flex: 1, position: 'relative' }}>
-                      <input
-                        type="text"
-                        placeholder="Search tenant name, code, domain, or email..."
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
+                      <select
+                        value={filterStatus}
+                        onChange={(e) => setFilterStatus(e.target.value)}
                         style={{
-                          width: '100%',
                           padding: '10px 14px',
                           borderRadius: 8,
                           border: '1px solid #DADCE0',
                           fontSize: 13.5,
-                          outline: 'none',
+                          background: 'light-dark(#fff, #0a0a0a)',
                         }}
-                      />
+                      >
+                        <option value="">Subscription Status</option>
+                        <option value="active">Active</option>
+                        <option value="trial">Trial</option>
+                        <option value="expired">Expired</option>
+                        <option value="suspended">Suspended</option>
+                      </select>
+
+                      <select
+                        value={filterPlan}
+                        onChange={(e) => setFilterPlan(e.target.value)}
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: 8,
+                          border: '1px solid #DADCE0',
+                          fontSize: 13.5,
+                          background: 'light-dark(#fff, #0a0a0a)',
+                        }}
+                      >
+                        <option value="">Plan Tier</option>
+                        {plans.map((plan) => (
+                          <option key={plan.id} value={plan.id}>
+                            {plan.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        className="nc-btn nc-btn-primary"
+                        onClick={loadAll}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                      >
+                        {Icons.filter}
+                        <span>Apply Filters</span>
+                      </button>
                     </div>
-
-                    <select
-                      value={filterStatus}
-                      onChange={(e) => setFilterStatus(e.target.value)}
-                      style={{
-                        padding: '10px 14px',
-                        borderRadius: 8,
-                        border: '1px solid #DADCE0',
-                        fontSize: 13.5,
-                        background: '#fff',
-                      }}
-                    >
-                      <option value="">Subscription Status</option>
-                      <option value="active">Active</option>
-                      <option value="trial">Trial</option>
-                      <option value="expired">Expired</option>
-                      <option value="suspended">Suspended</option>
-                    </select>
-
-                    <select
-                      value={filterPlan}
-                      onChange={(e) => setFilterPlan(e.target.value)}
-                      style={{
-                        padding: '10px 14px',
-                        borderRadius: 8,
-                        border: '1px solid #DADCE0',
-                        fontSize: 13.5,
-                        background: '#fff',
-                      }}
-                    >
-                      <option value="">Plan Tier</option>
-                      {plans.map((plan) => (
-                        <option key={plan.id} value={plan.id}>
-                          {plan.name}
-                        </option>
-                      ))}
-                    </select>
-
-                    <button
-                      className="nc-btn nc-btn-primary"
-                      onClick={loadAll}
-                      style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                    >
-                      {Icons.filter}
-                      <span>Apply Filters</span>
-                    </button>
                   </div>
-                </div>
 
-                {/* Table Card */}
-                <div className="nc-card" style={{ padding: 0, overflow: 'hidden' }}>
-                  <div
-                    style={{
-                      padding: '18px 24px',
-                      borderBottom: '1px solid #E0E3E7',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
-                  >
+                  {/* Table Card */}
+                  <div className="nc-card" style={{ padding: 0, overflow: 'hidden' }}>
                     <div
                       style={{
+                        padding: '18px 24px',
+                        borderBottom: '1px solid #E0E3E7',
                         display: 'flex',
+                        justifyContent: 'space-between',
                         alignItems: 'center',
-                        gap: 8,
-                        fontSize: 15,
-                        fontWeight: 700,
-                        color: '#202124',
                       }}
                     >
-                      <span style={{ color: '#1A73E8', display: 'flex' }}>{Icons.grid}</span>
-                      <span>Active Tenant Accounts</span>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          fontSize: 15,
+                          fontWeight: 700,
+                          color: 'light-dark(#202124, #e4e4e4)',
+                        }}
+                      >
+                        <span style={{ color: 'light-dark(#1A73E8, #ababab)', display: 'flex' }}>
+                          {Icons.grid}
+                        </span>
+                        <span>Active Tenant Accounts</span>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 12.5,
+                          color: 'light-dark(#5F6368, #ababab)',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {filteredTenants.length} Tenants Listed
+                      </span>
                     </div>
-                    <span style={{ fontSize: 12.5, color: '#5F6368', fontWeight: 600 }}>
-                      {filteredTenants.length} Tenants Listed
-                    </span>
-                  </div>
 
-                  <div className="nc-table-wrap">
-                    <table className="nc-table">
-                      <thead>
-                        <tr>
-                          <th>Tenant Code</th>
-                          <th>Business Instance</th>
-                          <th>Subdomain Endpoint</th>
-                          <th>Plan Tier</th>
-                          <th>Subscription Expiry</th>
-                          <th>Status</th>
-                          <th style={{ textAlign: 'right' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredTenants.length === 0 ? (
+                    <div className="nc-table-wrap">
+                      <table className="nc-table">
+                        <thead>
                           <tr>
-                            <td
-                              colSpan={7}
-                              style={{ padding: 40, textAlign: 'center', color: '#5F6368' }}
-                            >
-                              No tenant accounts found.
-                            </td>
+                            <th>Tenant Code</th>
+                            <th>Business Instance</th>
+                            <th>Subdomain Endpoint</th>
+                            <th>Plan Tier</th>
+                            <th>Subscription Expiry</th>
+                            <th>Status</th>
+                            <th style={{ textAlign: 'right' }}>Actions</th>
                           </tr>
-                        ) : (
-                          filteredTenants.map((t, idx) => {
-                            const expiry = new Date(t.subscription_ends_at || t.trial_ends_at);
-                            const code = `CLI${String(idx + 1).padStart(3, '0')}`;
+                        </thead>
+                        <tbody>
+                          {filteredTenants.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={7}
+                                style={{
+                                  padding: 40,
+                                  textAlign: 'center',
+                                  color: 'light-dark(#5F6368, #ababab)',
+                                }}
+                              >
+                                No tenant accounts found.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredTenants.map((t, idx) => {
+                              const expiry = new Date(t.subscription_ends_at || t.trial_ends_at);
+                              const code = `CLI${String(idx + 1).padStart(3, '0')}`;
 
-                            return (
-                              <tr key={t.id}>
-                                <td>
-                                  <span
-                                    className="nc-pill nc-pill-blue"
-                                    style={{ fontFamily: 'monospace', fontWeight: 700 }}
-                                  >
-                                    {code}
-                                  </span>
-                                </td>
-                                <td>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                              return (
+                                <tr key={t.id}>
+                                  <td>
+                                    <span
+                                      className="nc-pill nc-pill-blue"
+                                      style={{ fontFamily: 'monospace', fontWeight: 700 }}
+                                    >
+                                      {code}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                                      <div
+                                        style={{
+                                          width: 34,
+                                          height: 34,
+                                          borderRadius: '50%',
+                                          background: 'light-dark(#E8F0FE, #111111)',
+                                          color: 'light-dark(#1A73E8, #ababab)',
+                                          fontWeight: 800,
+                                          fontSize: 13,
+                                          display: 'grid',
+                                          placeItems: 'center',
+                                        }}
+                                      >
+                                        {t.name ? t.name[0].toUpperCase() : 'T'}
+                                      </div>
+                                      <div>
+                                        <div
+                                          style={{
+                                            fontWeight: 700,
+                                            color: 'light-dark(#202124, #e4e4e4)',
+                                          }}
+                                        >
+                                          {t.name}
+                                        </div>
+                                        <div
+                                          style={{
+                                            fontSize: 12,
+                                            color: 'light-dark(#5F6368, #ababab)',
+                                          }}
+                                        >
+                                          {t.admin_email}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td>
                                     <div
                                       style={{
-                                        width: 34,
-                                        height: 34,
-                                        borderRadius: '50%',
-                                        background: '#E8F0FE',
-                                        color: '#1A73E8',
-                                        fontWeight: 800,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                        color: 'light-dark(#1A73E8, #ababab)',
                                         fontSize: 13,
-                                        display: 'grid',
-                                        placeItems: 'center',
+                                        fontWeight: 600,
                                       }}
                                     >
-                                      {t.name ? t.name[0].toUpperCase() : 'T'}
+                                      {Icons.globe}
+                                      <span>{t.slug}.nivaas.space</span>
                                     </div>
-                                    <div>
-                                      <div style={{ fontWeight: 700, color: '#202124' }}>
-                                        {t.name}
-                                      </div>
-                                      <div style={{ fontSize: 12, color: '#5F6368' }}>
-                                        {t.admin_email}
-                                      </div>
-                                    </div>
-                                  </div>
-                                </td>
-                                <td>
-                                  <div
-                                    style={{
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: 6,
-                                      color: '#1A73E8',
-                                      fontSize: 13,
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    {Icons.globe}
-                                    <span>{t.slug}.nivaas.space</span>
-                                  </div>
-                                </td>
-                                <td>
-                                  <span
-                                    className="nc-pill"
-                                    style={{
-                                      background: '#F1F3F4',
-                                      color: '#202124',
-                                      textTransform: 'capitalize',
-                                    }}
-                                  >
-                                    {t.plan_type || 'Enterprise'}
-                                  </span>
-                                </td>
-                                <td>
-                                  <div style={{ fontSize: 13, color: '#202124', fontWeight: 500 }}>
-                                    {expiry.toLocaleDateString('en-GB', {
-                                      day: '2-digit',
-                                      month: 'short',
-                                      year: 'numeric',
-                                    })}
-                                  </div>
-                                </td>
-                                <td>
-                                  <span className="nc-pill nc-pill-green">
-                                    {t.deletion_state !== 'none'
-                                      ? t.deletion_state
-                                      : t.provisioning_state === 'ready'
-                                        ? t.subscription_status
-                                        : t.provisioning_state}
-                                  </span>
-                                </td>
-                                <td style={{ textAlign: 'right' }}>
-                                  <div
-                                    style={{
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: 10,
-                                    }}
-                                  >
-                                    <a
-                                      href={`https://${t.slug}.nivaas.space`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="nc-btn nc-btn-dark"
+                                  </td>
+                                  <td>
+                                    <span
+                                      className="nc-pill"
                                       style={{
-                                        padding: '6px 14px',
-                                        fontSize: 12,
-                                        borderRadius: 100,
-                                        textDecoration: 'none',
+                                        background: 'light-dark(#F1F3F4, #0a0a0a)',
+                                        color: 'light-dark(#202124, #e4e4e4)',
+                                        textTransform: 'capitalize',
                                       }}
                                     >
-                                      <span>Login As</span>
-                                      {Icons.launch}
-                                    </a>
+                                      {t.plan_type || 'Enterprise'}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <div
+                                      style={{
+                                        fontSize: 13,
+                                        color: 'light-dark(#202124, #e4e4e4)',
+                                        fontWeight: 500,
+                                      }}
+                                    >
+                                      {expiry.toLocaleDateString('en-GB', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                        year: 'numeric',
+                                      })}
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <span className="nc-pill nc-pill-green">
+                                      {t.deletion_state !== 'none'
+                                        ? t.deletion_state
+                                        : t.provisioning_state === 'ready'
+                                          ? t.subscription_status
+                                          : t.provisioning_state}
+                                    </span>
+                                  </td>
+                                  <td style={{ textAlign: 'right' }}>
+                                    <div
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 10,
+                                      }}
+                                    >
+                                      <a
+                                        href={`https://${t.slug}.nivaas.space`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="nc-btn nc-btn-dark"
+                                        style={{
+                                          padding: '6px 14px',
+                                          fontSize: 12,
+                                          borderRadius: 100,
+                                          textDecoration: 'none',
+                                        }}
+                                      >
+                                        <span>Login As</span>
+                                        {Icons.launch}
+                                      </a>
 
-                                    <button
-                                      className="nc-btn"
-                                      style={{
-                                        padding: '6px 12px',
-                                        fontSize: 12,
-                                        border: 0,
-                                        color: '#1A73E8',
-                                        background: 'transparent',
-                                        fontWeight: 700,
-                                      }}
-                                      onClick={() => setCurrentPage('client-detail', t.id)}
-                                    >
-                                      Details &rarr;
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
+                                      <button
+                                        className="nc-btn"
+                                        style={{
+                                          padding: '6px 12px',
+                                          fontSize: 12,
+                                          border: 0,
+                                          color: 'light-dark(#1A73E8, #ababab)',
+                                          background: 'transparent',
+                                          fontWeight: 700,
+                                        }}
+                                        onClick={() => setCurrentPage('client-detail', t.id)}
+                                      >
+                                        Details &rarr;
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              </>
-            )}
+                </>
+              )}
 
-            {/* PAGE 3: CREATE NEW CLIENT (Screenshot 3 match) */}
-            {currentPage === 'clients-new' && (
-              <CreateClientPage
-                plans={plans}
-                onBack={() => setCurrentPage('clients')}
-                onSuccess={(res) => {
-                  say(`Tenant ${res.tenant.name} provisioned & database created!`);
-                  loadAll();
-                  setCurrentPage('clients');
-                }}
-              />
-            )}
-
-            {/* PAGE 3B: CLIENT DETAIL VIEW (Screenshot / ClientDetail.jsx 1:1 match) */}
-            {currentPage === 'client-detail' && (
-              <ClientDetailPage
-                tenantId={currentTenantId}
-                plans={plans}
-                onBack={() => setCurrentPage('clients')}
-                say={say}
-                onTenantUpdated={loadAll}
-              />
-            )}
-
-            {/* PAGE 4: PAYMENTS & AUDITS (Screenshot 4 match) */}
-            {currentPage === 'payments' && (
-              <PaymentsPage
-                payments={payments}
-                pendingPayments={pendingPayments}
-                confirmedPayments={confirmedPayments}
-                rejectedPayments={rejectedPayments}
-                onApprove={async (id) => {
-                  try {
-                    const res = await saApi.approvePayment(id);
-                    say(res.message || 'Payment approved!');
+              {/* PAGE 3: CREATE NEW CLIENT (Screenshot 3 match) */}
+              {currentPage === 'clients-new' && (
+                <CreateClientPage
+                  plans={plans}
+                  onBack={() => setCurrentPage('clients')}
+                  onSuccess={(res) => {
+                    say(`Tenant ${res.tenant.name} provisioned & database created!`);
                     loadAll();
-                  } catch (e) {
-                    say(e.message);
-                  }
-                }}
-                onReject={async (id) => {
-                  const reason = prompt('Rejection reason:');
-                  if (reason !== null) {
+                    setCurrentPage('clients');
+                  }}
+                />
+              )}
+
+              {/* PAGE 3B: CLIENT DETAIL VIEW (Screenshot / ClientDetail.jsx 1:1 match) */}
+              {currentPage === 'client-detail' && (
+                <ClientDetailPage
+                  tenantId={currentTenantId}
+                  plans={plans}
+                  onBack={() => setCurrentPage('clients')}
+                  say={say}
+                  onTenantUpdated={loadAll}
+                />
+              )}
+
+              {/* PAGE 4: PAYMENTS & AUDITS (Screenshot 4 match) */}
+              {currentPage === 'payments' && (
+                <PaymentsPage
+                  payments={payments}
+                  pendingPayments={pendingPayments}
+                  confirmedPayments={confirmedPayments}
+                  rejectedPayments={rejectedPayments}
+                  onApprove={async (id) => {
                     try {
-                      await saApi.rejectPayment(id, reason);
-                      say('Payment rejected');
+                      const res = await saApi.approvePayment(id);
+                      say(res.message || 'Payment approved!');
                       loadAll();
                     } catch (e) {
                       say(e.message);
                     }
-                  }
-                }}
-                onZoom={async (receiptPath) => {
-                  try {
-                    const file = await saApi.request(receiptPath, { responseType: 'blob' });
-                    setInspectScreenshot({
-                      url: URL.createObjectURL(file),
-                      pdf: file.type === 'application/pdf',
-                    });
-                  } catch (error) {
-                    say(error.message);
-                  }
-                }}
-              />
-            )}
+                  }}
+                  onReject={async (id) => {
+                    const reason = prompt('Rejection reason:');
+                    if (reason !== null) {
+                      try {
+                        await saApi.rejectPayment(id, reason);
+                        say('Payment rejected');
+                        loadAll();
+                      } catch (e) {
+                        say(e.message);
+                      }
+                    }
+                  }}
+                  onZoom={async (receiptPath) => {
+                    try {
+                      const file = await saApi.request(receiptPath, { responseType: 'blob' });
+                      setInspectScreenshot({
+                        url: URL.createObjectURL(file),
+                        pdf: file.type === 'application/pdf',
+                      });
+                    } catch (error) {
+                      say(error.message);
+                    }
+                  }}
+                />
+              )}
 
-            {/* PAGE 5: SUBSCRIPTION PLANS (Screenshot 5 match with EDIT PRICE) */}
-            {currentPage === 'plans' && (
-              <PlansPage plans={plans} onEditPlan={(plan) => setEditingPlan(plan)} />
-            )}
+              {/* PAGE 5: SUBSCRIPTION PLANS (Screenshot 5 match with EDIT PRICE) */}
+              {currentPage === 'plans' && (
+                <PlansPage plans={plans} onEditPlan={(plan) => setEditingPlan(plan)} />
+              )}
 
-            {/* PAGE 6: PLATFORM SETTINGS */}
-            {currentPage === 'settings' && (
-              <SettingsPage
-                settings={settings}
-                onSave={async (vals) => {
-                  try {
-                    await saApi.updateSettings(vals);
-                    say('Platform settings saved successfully!');
-                    loadAll();
-                  } catch (e) {
-                    say(e.message);
-                  }
-                }}
-              />
-            )}
-          </div>
+              {/* PAGE 6: PLATFORM SETTINGS */}
+              {currentPage === 'settings' && (
+                <SettingsPage
+                  settings={settings}
+                  onSave={async (vals) => {
+                    try {
+                      await saApi.updateSettings(vals);
+                      say('Platform settings saved successfully!');
+                      loadAll();
+                    } catch (e) {
+                      say(e.message);
+                    }
+                  }}
+                />
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1656,7 +1602,7 @@ export default function SuperAdminPortal() {
             style={{
               maxWidth: 800,
               maxHeight: '90vh',
-              background: '#fff',
+              background: 'light-dark(#fff, #0a0a0a)',
               padding: 12,
               borderRadius: 16,
             }}
@@ -1764,22 +1710,29 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
                 width: 48,
                 height: 48,
                 borderRadius: '50%',
-                background: '#E6F4EA',
+                background: 'light-dark(#E6F4EA, #0a0a0a)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#137333',
+                color: 'light-dark(#137333, #84b695)',
               }}
             >
               {Icons.check}
             </div>
             <div>
-              <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: 0 }}>
+              <h2
+                style={{
+                  fontSize: 22,
+                  fontWeight: 800,
+                  color: 'light-dark(#202124, #e4e4e4)',
+                  margin: 0,
+                }}
+              >
                 {createdTenant.alreadyProvisioned
                   ? 'Workspace already exists'
                   : 'Workspace created'}
               </h2>
-              <div style={{ fontSize: 14, color: '#5F6368', marginTop: 3 }}>
+              <div style={{ fontSize: 14, color: 'light-dark(#5F6368, #ababab)', marginTop: 3 }}>
                 {createdTenant.alreadyProvisioned
                   ? 'Use Reset Password in workspace details if the administrator needs new credentials.'
                   : 'The tenant database and administrator account are ready.'}
@@ -1789,7 +1742,7 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
 
           <div
             style={{
-              background: '#F8F9FA',
+              background: 'light-dark(#F8F9FA, #0a0a0a)',
               borderRadius: 12,
               padding: 20,
               border: '1px solid #E8EAED',
@@ -1809,7 +1762,11 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
                   href={createdTenant.loginUrl}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: '#1A73E8', fontWeight: 700, textDecoration: 'none' }}
+                  style={{
+                    color: 'light-dark(#1A73E8, #ababab)',
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                  }}
                 >
                   {createdTenant.loginUrl} &rarr;
                 </a>
@@ -1819,7 +1776,11 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
               <span className="nc-detail-label">Isolated Database</span>
               <span
                 className="nc-detail-val"
-                style={{ fontFamily: 'monospace', fontWeight: 700, color: '#137333' }}
+                style={{
+                  fontFamily: 'monospace',
+                  fontWeight: 700,
+                  color: 'light-dark(#137333, #84b695)',
+                }}
               >
                 {createdTenant.tenant.db_name}
               </span>
@@ -1839,7 +1800,7 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
           <div
             style={{
               border: '2px dashed #1A73E8',
-              background: '#F1F3F4',
+              background: 'light-dark(#F1F3F4, #0a0a0a)',
               borderRadius: 12,
               padding: 20,
               marginBottom: 24,
@@ -1849,7 +1810,7 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
               style={{
                 fontSize: 13,
                 fontWeight: 700,
-                color: '#1A73E8',
+                color: 'light-dark(#1A73E8, #ababab)',
                 textTransform: 'uppercase',
                 letterSpacing: 0.5,
                 marginBottom: 12,
@@ -1860,13 +1821,18 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
               <div>
                 <label
-                  style={{ fontSize: 12, color: '#5F6368', display: 'block', marginBottom: 4 }}
+                  style={{
+                    fontSize: 12,
+                    color: 'light-dark(#5F6368, #ababab)',
+                    display: 'block',
+                    marginBottom: 4,
+                  }}
                 >
                   Admin Email
                 </label>
                 <div
                   style={{
-                    background: '#fff',
+                    background: 'light-dark(#fff, #0a0a0a)',
                     padding: '10px 14px',
                     borderRadius: 8,
                     border: '1px solid #DADCE0',
@@ -1879,20 +1845,25 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
               </div>
               <div>
                 <label
-                  style={{ fontSize: 12, color: '#5F6368', display: 'block', marginBottom: 4 }}
+                  style={{
+                    fontSize: 12,
+                    color: 'light-dark(#5F6368, #ababab)',
+                    display: 'block',
+                    marginBottom: 4,
+                  }}
                 >
                   Temporary Password
                 </label>
                 <div
                   style={{
-                    background: '#fff',
+                    background: 'light-dark(#fff, #0a0a0a)',
                     padding: '10px 14px',
                     borderRadius: 8,
                     border: '1px solid #DADCE0',
                     fontFamily: 'monospace',
                     fontWeight: 700,
                     fontSize: 14,
-                    color: '#D93025',
+                    color: 'light-dark(#D93025, #eb938e)',
                   }}
                 >
                   {createdTenant.tempPassword || 'Use Reset Password'}
@@ -1905,7 +1876,7 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
                 className="nc-btn"
                 disabled={!createdTenant.tempPassword}
                 style={{
-                  background: '#fff',
+                  background: 'light-dark(#fff, #0a0a0a)',
                   border: '1px solid #DADCE0',
                   padding: '8px 14px',
                   fontSize: 13,
@@ -2000,10 +1971,17 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
           {Icons.back}
         </button>
         <div>
-          <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: '0 0 2px 0' }}>
+          <h2
+            style={{
+              fontSize: 22,
+              fontWeight: 800,
+              color: 'light-dark(#202124, #e4e4e4)',
+              margin: '0 0 2px 0',
+            }}
+          >
             Provision New Tenant Instance
           </h2>
-          <div style={{ color: '#5F6368', fontSize: 13.5 }}>
+          <div style={{ color: 'light-dark(#5F6368, #ababab)', fontSize: 13.5 }}>
             Provision an isolated tenant database, configure subdomain routes, and generate master
             admin keys
           </div>
@@ -2013,9 +1991,9 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
       {error && (
         <div
           style={{
-            background: '#FCE8E6',
+            background: 'light-dark(#FCE8E6, #111111)',
             border: '1px solid #FAD2CF',
-            color: '#D93025',
+            color: 'light-dark(#D93025, #eb938e)',
             padding: '12px 18px',
             borderRadius: 8,
             fontSize: 13.5,
@@ -2036,9 +2014,20 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
           {/* Section 1 */}
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-              <span style={{ width: 4, height: 16, background: '#1A73E8', borderRadius: 4 }} />
-              <span style={{ color: '#1A73E8', display: 'flex' }}>{Icons.building}</span>
-              <span style={{ fontSize: 14, fontWeight: 700, color: '#202124' }}>
+              <span
+                style={{
+                  width: 4,
+                  height: 16,
+                  background: 'light-dark(#1A73E8, #161616)',
+                  borderRadius: 4,
+                }}
+              />
+              <span style={{ color: 'light-dark(#1A73E8, #ababab)', display: 'flex' }}>
+                {Icons.building}
+              </span>
+              <span
+                style={{ fontSize: 14, fontWeight: 700, color: 'light-dark(#202124, #e4e4e4)' }}
+              >
                 Tenant Organization Details
               </span>
             </div>
@@ -2143,9 +2132,20 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
           {/* Section 2 */}
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-              <span style={{ width: 4, height: 16, background: '#1E8E3E', borderRadius: 4 }} />
-              <span style={{ color: '#1E8E3E', display: 'flex' }}>{Icons.laptop}</span>
-              <span style={{ fontSize: 14, fontWeight: 700, color: '#202124' }}>
+              <span
+                style={{
+                  width: 4,
+                  height: 16,
+                  background: 'light-dark(#1E8E3E, #161616)',
+                  borderRadius: 4,
+                }}
+              />
+              <span style={{ color: 'light-dark(#1E8E3E, #8ac49b)', display: 'flex' }}>
+                {Icons.laptop}
+              </span>
+              <span
+                style={{ fontSize: 14, fontWeight: 700, color: 'light-dark(#202124, #e4e4e4)' }}
+              >
                 Subscription Tier &amp; Subdomain Route
               </span>
             </div>
@@ -2166,11 +2166,11 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
                     borderRadius: 8,
                     border: '1px solid #DADCE0',
                     fontSize: 14,
-                    color: '#1A73E8',
+                    color: 'light-dark(#1A73E8, #ababab)',
                     fontWeight: 700,
                   }}
                 />
-                <div style={{ fontSize: 12, color: '#5F6368', marginTop: 4 }}>
+                <div style={{ fontSize: 12, color: 'light-dark(#5F6368, #ababab)', marginTop: 4 }}>
                   Auto-generated slug based on business name &bull; Endpoint:{' '}
                   <b>{subdomain || 'slug'}.nivaas.space</b>
                 </div>
@@ -2186,7 +2186,7 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
                     borderRadius: 8,
                     border: '1px solid #DADCE0',
                     fontSize: 14,
-                    background: '#fff',
+                    background: 'light-dark(#fff, #0a0a0a)',
                   }}
                 >
                   {plans.map((plan) => (
@@ -2223,7 +2223,14 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
 
         {/* Right Summary Card */}
         <div className="nc-card" style={{ display: 'flex', flexDirection: 'column' }}>
-          <h3 style={{ margin: '0 0 16px 0', fontSize: 16, fontWeight: 800, color: '#202124' }}>
+          <h3
+            style={{
+              margin: '0 0 16px 0',
+              fontSize: 16,
+              fontWeight: 800,
+              color: 'light-dark(#202124, #e4e4e4)',
+            }}
+          >
             Resource Plan Summary
           </h3>
 
@@ -2238,12 +2245,17 @@ function CreateClientPage({ plans, onBack, onSuccess }) {
               padding: '30px 10px',
             }}
           >
-            <div style={{ marginBottom: 12, color: '#94A3B8' }}>{Icons.laptop}</div>
-            <div style={{ fontSize: 14, color: '#5F6368', maxWidth: 280 }}>
-              Database: <b style={{ color: '#1A73E8' }}>nivaas_{subdomain || 'tenant'}</b>
+            <div style={{ marginBottom: 12, color: 'light-dark(#94A3B8, #ababab)' }}>
+              {Icons.laptop}
+            </div>
+            <div style={{ fontSize: 14, color: 'light-dark(#5F6368, #ababab)', maxWidth: 280 }}>
+              Database:{' '}
+              <b style={{ color: 'light-dark(#1A73E8, #ababab)' }}>
+                nivaas_{subdomain || 'tenant'}
+              </b>
               <br />
               Subdomain:{' '}
-              <b style={{ color: '#1A73E8' }}>
+              <b style={{ color: 'light-dark(#1A73E8, #ababab)' }}>
                 {subdomain ? `${subdomain}.nivaas.space` : 'Pending'}
               </b>
               <br />
@@ -2283,10 +2295,17 @@ function PaymentsPage({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       {/* Header */}
       <div>
-        <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: '0 0 4px 0' }}>
+        <h2
+          style={{
+            fontSize: 22,
+            fontWeight: 800,
+            color: 'light-dark(#202124, #e4e4e4)',
+            margin: '0 0 4px 0',
+          }}
+        >
           Payment Approvals &amp; Billing Verification
         </h2>
-        <div style={{ color: '#5F6368', fontSize: 14 }}>
+        <div style={{ color: 'light-dark(#5F6368, #ababab)', fontSize: 14 }}>
           Audit client bank wire transfers, verify transaction UTR references, and confirm
           subscription renewals
         </div>
@@ -2297,11 +2316,17 @@ function PaymentsPage({
         <div className="nc-kpi-card">
           <div className="nc-kpi-header">
             <span className="nc-kpi-label">PENDING REVIEW</span>
-            <div className="nc-icon-badge" style={{ background: '#FEF7E0', color: '#B06000' }}>
+            <div
+              className="nc-icon-badge"
+              style={{
+                background: 'light-dark(#FEF7E0, #0a0a0a)',
+                color: 'light-dark(#B06000, #d6ac7a)',
+              }}
+            >
               {Icons.hourglass}
             </div>
           </div>
-          <div className="nc-kpi-val" style={{ color: '#B06000' }}>
+          <div className="nc-kpi-val" style={{ color: 'light-dark(#B06000, #d6ac7a)' }}>
             {pendingPayments.length}
           </div>
           <div className="nc-kpi-sub">Awaiting manual bank reconciliation</div>
@@ -2310,11 +2335,17 @@ function PaymentsPage({
         <div className="nc-kpi-card">
           <div className="nc-kpi-header">
             <span className="nc-kpi-label">CONFIRMED PAYMENTS</span>
-            <div className="nc-icon-badge" style={{ background: '#E6F4EA', color: '#1E8E3E' }}>
+            <div
+              className="nc-icon-badge"
+              style={{
+                background: 'light-dark(#E6F4EA, #0a0a0a)',
+                color: 'light-dark(#1E8E3E, #8ac49b)',
+              }}
+            >
               {Icons.check}
             </div>
           </div>
-          <div className="nc-kpi-val" style={{ color: '#1E8E3E' }}>
+          <div className="nc-kpi-val" style={{ color: 'light-dark(#1E8E3E, #8ac49b)' }}>
             {confirmedPayments.length}
           </div>
           <div className="nc-kpi-sub">Approved and extended subscriptions</div>
@@ -2323,11 +2354,17 @@ function PaymentsPage({
         <div className="nc-kpi-card">
           <div className="nc-kpi-header">
             <span className="nc-kpi-label">REJECTED REQUESTS</span>
-            <div className="nc-icon-badge" style={{ background: '#FCE8E6', color: '#D93025' }}>
+            <div
+              className="nc-icon-badge"
+              style={{
+                background: 'light-dark(#FCE8E6, #111111)',
+                color: 'light-dark(#D93025, #eb938e)',
+              }}
+            >
               {Icons.cross}
             </div>
           </div>
-          <div className="nc-kpi-val" style={{ color: '#D93025' }}>
+          <div className="nc-kpi-val" style={{ color: 'light-dark(#D93025, #eb938e)' }}>
             {rejectedPayments.length}
           </div>
           <div className="nc-kpi-sub">Invalid transaction or declined proofs</div>
@@ -2389,10 +2426,17 @@ function PaymentsPage({
           {activeList.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '48px 20px' }}>
               <div style={{ marginBottom: 12 }}>{Icons.wallet}</div>
-              <h3 style={{ fontSize: 16, fontWeight: 800, color: '#202124', margin: '0 0 6px 0' }}>
+              <h3
+                style={{
+                  fontSize: 16,
+                  fontWeight: 800,
+                  color: 'light-dark(#202124, #e4e4e4)',
+                  margin: '0 0 6px 0',
+                }}
+              >
                 No {subTab} payment records found
               </h3>
-              <div style={{ fontSize: 13, color: '#5F6368' }}>
+              <div style={{ fontSize: 13, color: 'light-dark(#5F6368, #ababab)' }}>
                 When tenant administrators submit transaction receipts, they will be queued here for
                 audit and approval.
               </div>
@@ -2419,8 +2463,16 @@ function PaymentsPage({
                     }}
                   >
                     <div>
-                      <b style={{ fontSize: 16, color: '#202124' }}>{p.tenant_name}</b>
-                      <div style={{ fontSize: 12, color: '#1A73E8', fontWeight: 600 }}>
+                      <b style={{ fontSize: 16, color: 'light-dark(#202124, #e4e4e4)' }}>
+                        {p.tenant_name}
+                      </b>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: 'light-dark(#1A73E8, #ababab)',
+                          fontWeight: 600,
+                        }}
+                      >
                         {p.tenant_slug}.nivaas.space
                       </div>
                     </div>
@@ -2433,7 +2485,7 @@ function PaymentsPage({
 
                   <div
                     style={{
-                      background: '#F8F9FA',
+                      background: 'light-dark(#F8F9FA, #0a0a0a)',
                       borderRadius: 8,
                       padding: 12,
                       fontSize: 13,
@@ -2443,16 +2495,26 @@ function PaymentsPage({
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#5F6368' }}>Plan:</span>
+                      <span style={{ color: 'light-dark(#5F6368, #ababab)' }}>Plan:</span>
                       <b style={{ textTransform: 'uppercase' }}>{p.plan_type}</b>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#5F6368' }}>Amount:</span>
-                      <b style={{ color: '#1E8E3E', fontSize: 15 }}>{money(p.amount)}</b>
+                      <span style={{ color: 'light-dark(#5F6368, #ababab)' }}>Amount:</span>
+                      <b style={{ color: 'light-dark(#1E8E3E, #8ac49b)', fontSize: 15 }}>
+                        {money(p.amount)}
+                      </b>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#5F6368' }}>UTR / Reference:</span>
-                      <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#1A73E8' }}>
+                      <span style={{ color: 'light-dark(#5F6368, #ababab)' }}>
+                        UTR / Reference:
+                      </span>
+                      <span
+                        style={{
+                          fontFamily: 'monospace',
+                          fontWeight: 700,
+                          color: 'light-dark(#1A73E8, #ababab)',
+                        }}
+                      >
                         {p.utr_number}
                       </span>
                     </div>
@@ -2475,7 +2537,7 @@ function PaymentsPage({
                       </button>
                       <button
                         className="nc-btn"
-                        style={{ color: '#D93025' }}
+                        style={{ color: 'light-dark(#D93025, #eb938e)' }}
                         onClick={() => onReject(p.id)}
                       >
                         Reject
@@ -2639,7 +2701,13 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
 
   if (loading) {
     return (
-      <div style={{ textAlign: 'center', padding: '100px 20px', color: '#5F6368' }}>
+      <div
+        style={{
+          textAlign: 'center',
+          padding: '100px 20px',
+          color: 'light-dark(#5F6368, #ababab)',
+        }}
+      >
         <div
           style={{
             width: 36,
@@ -2661,7 +2729,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
   if (!tenant) {
     return (
       <div className="nc-card" style={{ textAlign: 'center', padding: 48 }}>
-        <h3 style={{ color: '#D93025' }}>Tenant Not Found</h3>
+        <h3 style={{ color: 'light-dark(#D93025, #eb938e)' }}>Tenant Not Found</h3>
         <button className="nc-btn" onClick={onBack} style={{ marginTop: 16 }}>
           Back to Clients
         </button>
@@ -2715,8 +2783,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 width: 52,
                 height: 52,
                 borderRadius: '50%',
-                background: '#E8F0FE',
-                color: '#1A73E8',
+                background: 'light-dark(#E8F0FE, #111111)',
+                color: 'light-dark(#1A73E8, #ababab)',
                 fontSize: 20,
                 fontWeight: 800,
                 display: 'grid',
@@ -2729,7 +2797,14 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
 
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: 0 }}>
+                <h2
+                  style={{
+                    fontSize: 22,
+                    fontWeight: 800,
+                    color: 'light-dark(#202124, #e4e4e4)',
+                    margin: 0,
+                  }}
+                >
                   {tenant.name}
                 </h2>
                 <span className="nc-pill nc-pill-blue" style={{ fontFamily: 'monospace' }}>
@@ -2749,11 +2824,12 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                   gap: 12,
                   marginTop: 4,
                   fontSize: 13,
-                  color: '#5F6368',
+                  color: 'light-dark(#5F6368, #ababab)',
                 }}
               >
                 <span>
-                  Database: <b style={{ color: '#202124' }}>{tenant.db_name}</b>
+                  Database:{' '}
+                  <b style={{ color: 'light-dark(#202124, #e4e4e4)' }}>{tenant.db_name}</b>
                 </span>
                 <span>&bull;</span>
                 <a
@@ -2761,7 +2837,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                   target="_blank"
                   rel="noreferrer"
                   style={{
-                    color: '#1A73E8',
+                    color: 'light-dark(#1A73E8, #ababab)',
                     fontWeight: 700,
                     textDecoration: 'none',
                     display: 'inline-flex',
@@ -2783,9 +2859,9 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
               disabled={!lifecycleFree}
               onClick={() => setRenewOpen(true)}
               style={{
-                background: '#1E8E3E',
-                color: '#FFFFFF',
-                borderColor: '#1E8E3E',
+                background: 'light-dark(#1E8E3E, #161616)',
+                color: 'light-dark(#FFFFFF, #f5f5f5)',
+                borderColor: 'light-dark(#1E8E3E, #303030)',
                 fontWeight: 700,
               }}
             >
@@ -2812,9 +2888,9 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 setResetModalOpen(true);
               }}
               style={{
-                background: '#E8F0FE',
-                color: '#1A73E8',
-                borderColor: '#D2E3FC',
+                background: 'light-dark(#E8F0FE, #111111)',
+                color: 'light-dark(#1A73E8, #ababab)',
+                borderColor: 'light-dark(#D2E3FC, #303030)',
                 fontWeight: 700,
               }}
             >
@@ -2846,8 +2922,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
       {error && (
         <div
           style={{
-            background: '#FCE8E6',
-            color: '#D93025',
+            background: 'light-dark(#FCE8E6, #111111)',
+            color: 'light-dark(#D93025, #eb938e)',
             padding: '12px 18px',
             borderRadius: 12,
             border: '1px solid #FAD2CF',
@@ -2861,8 +2937,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
       {success && (
         <div
           style={{
-            background: '#E6F4EA',
-            color: '#1E8E3E',
+            background: 'light-dark(#E6F4EA, #0a0a0a)',
+            color: 'light-dark(#1E8E3E, #8ac49b)',
             padding: '12px 18px',
             borderRadius: 12,
             border: '1px solid #CEEAD6',
@@ -2997,7 +3073,13 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
         <div className="nc-kpi-card">
           <div className="nc-kpi-header">
             <span className="nc-kpi-label">ACTIVE PLAN TIER</span>
-            <div className="nc-icon-badge" style={{ background: '#E8F0FE', color: '#1A73E8' }}>
+            <div
+              className="nc-icon-badge"
+              style={{
+                background: 'light-dark(#E8F0FE, #111111)',
+                color: 'light-dark(#1A73E8, #ababab)',
+              }}
+            >
               {Icons.ribbon}
             </div>
           </div>
@@ -3061,13 +3143,19 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
         <div className="nc-kpi-card">
           <div className="nc-kpi-header">
             <span className="nc-kpi-label">ISOLATED DATABASE</span>
-            <div className="nc-icon-badge" style={{ background: '#E8F0FE', color: '#1A73E8' }}>
+            <div
+              className="nc-icon-badge"
+              style={{
+                background: 'light-dark(#E8F0FE, #111111)',
+                color: 'light-dark(#1A73E8, #ababab)',
+              }}
+            >
               {Icons.database}
             </div>
           </div>
           <div
             className="nc-kpi-val"
-            style={{ fontSize: 18, color: '#1A73E8', fontFamily: 'monospace' }}
+            style={{ fontSize: 18, color: 'light-dark(#1A73E8, #ababab)', fontFamily: 'monospace' }}
           >
             {tenant.db_name}
           </div>
@@ -3088,14 +3176,23 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
               gap: 10,
             }}
           >
-            <div style={{ width: 4, height: 18, background: '#1A73E8', borderRadius: 2 }} />
-            <span style={{ color: '#1A73E8', display: 'flex' }}>{Icons.building}</span>
+            <div
+              style={{
+                width: 4,
+                height: 18,
+                background: 'light-dark(#1A73E8, #161616)',
+                borderRadius: 2,
+              }}
+            />
+            <span style={{ color: 'light-dark(#1A73E8, #ababab)', display: 'flex' }}>
+              {Icons.building}
+            </span>
             <h3
               style={{
                 margin: 0,
                 fontSize: 16,
                 fontWeight: 800,
-                color: '#202124',
+                color: 'light-dark(#202124, #e4e4e4)',
                 whiteSpace: 'nowrap',
               }}
             >
@@ -3125,7 +3222,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
               <span className="nc-detail-val">
                 <a
                   href={`mailto:${tenant.admin_email}`}
-                  style={{ color: '#1A73E8', textDecoration: 'none' }}
+                  style={{ color: 'light-dark(#1A73E8, #ababab)', textDecoration: 'none' }}
                 >
                   {tenant.admin_email}
                 </a>
@@ -3142,7 +3239,11 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                   href={`https://${tenant.slug}.nivaas.space`}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: '#1A73E8', fontWeight: 700, textDecoration: 'none' }}
+                  style={{
+                    color: 'light-dark(#1A73E8, #ababab)',
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                  }}
                 >
                   {tenant.slug}.nivaas.space &rarr;
                 </a>
@@ -3150,7 +3251,10 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
             </div>
             <div className="nc-detail-row">
               <span className="nc-detail-label">{Icons.database} Physical Database</span>
-              <span className="nc-detail-val" style={{ fontFamily: 'monospace', color: '#1A73E8' }}>
+              <span
+                className="nc-detail-val"
+                style={{ fontFamily: 'monospace', color: 'light-dark(#1A73E8, #ababab)' }}
+              >
                 {tenant.db_name}
               </span>
             </div>
@@ -3176,14 +3280,23 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
           {/* Entitlements Card */}
           <div className="nc-card" style={{ padding: 24 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-              <div style={{ width: 4, height: 18, background: '#1E8E3E', borderRadius: 2 }} />
-              <span style={{ color: '#1E8E3E', display: 'flex' }}>{Icons.plans}</span>
+              <div
+                style={{
+                  width: 4,
+                  height: 18,
+                  background: 'light-dark(#1E8E3E, #161616)',
+                  borderRadius: 2,
+                }}
+              />
+              <span style={{ color: 'light-dark(#1E8E3E, #8ac49b)', display: 'flex' }}>
+                {Icons.plans}
+              </span>
               <h3
                 style={{
                   margin: 0,
                   fontSize: 16,
                   fontWeight: 800,
-                  color: '#202124',
+                  color: 'light-dark(#202124, #e4e4e4)',
                   whiteSpace: 'nowrap',
                 }}
               >
@@ -3219,10 +3332,12 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     alignItems: 'center',
                     gap: 8,
                     fontSize: 13,
-                    color: '#3C4043',
+                    color: 'light-dark(#3C4043, #e4e4e4)',
                   }}
                 >
-                  <span style={{ color: '#1E8E3E', display: 'flex' }}>{Icons.check}</span>
+                  <span style={{ color: 'light-dark(#1E8E3E, #8ac49b)', display: 'flex' }}>
+                    {Icons.check}
+                  </span>
                   <span>{feat}</span>
                 </div>
               ))}
@@ -3240,10 +3355,19 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 alignItems: 'center',
               }}
             >
-              <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#202124' }}>
+              <h4
+                style={{
+                  margin: 0,
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: 'light-dark(#202124, #e4e4e4)',
+                }}
+              >
                 Payment &amp; Renewal Audit History
               </h4>
-              <span style={{ fontSize: 12, color: '#5F6368' }}>{payments.length} records</span>
+              <span style={{ fontSize: 12, color: 'light-dark(#5F6368, #ababab)' }}>
+                {payments.length} records
+              </span>
             </div>
 
             <div className="nc-table-wrap">
@@ -3262,7 +3386,11 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     <tr>
                       <td
                         colSpan={5}
-                        style={{ textAlign: 'center', color: '#5F6368', padding: '24px 16px' }}
+                        style={{
+                          textAlign: 'center',
+                          color: 'light-dark(#5F6368, #ababab)',
+                          padding: '24px 16px',
+                        }}
                       >
                         No past renewal records found.
                       </td>
@@ -3280,7 +3408,9 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                         <td style={{ textTransform: 'capitalize', fontWeight: 600 }}>
                           {p.plan_type}
                         </td>
-                        <td style={{ color: '#1E8E3E', fontWeight: 700 }}>{money(p.amount)}</td>
+                        <td style={{ color: 'light-dark(#1E8E3E, #8ac49b)', fontWeight: 700 }}>
+                          {money(p.amount)}
+                        </td>
                         <td style={{ fontFamily: 'monospace', fontSize: 12 }}>
                           {p.utr_number || '—'}
                         </td>
@@ -3317,7 +3447,14 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 alignItems: 'center',
               }}
             >
-              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: '#202124' }}>
+              <h3
+                style={{
+                  margin: 0,
+                  fontSize: 18,
+                  fontWeight: 800,
+                  color: 'light-dark(#202124, #e4e4e4)',
+                }}
+              >
                 Extend / Renew Subscription
               </h3>
               <button
@@ -3339,7 +3476,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     display: 'block',
                     fontSize: 12,
                     fontWeight: 700,
-                    color: '#5F6368',
+                    color: 'light-dark(#5F6368, #ababab)',
                     marginBottom: 6,
                   }}
                 >
@@ -3354,7 +3491,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     borderRadius: 8,
                     border: '1px solid #DADCE0',
                     fontSize: 14,
-                    background: '#fff',
+                    background: 'light-dark(#fff, #0a0a0a)',
                   }}
                 >
                   {plans.map((plan) => (
@@ -3382,7 +3519,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     display: 'block',
                     fontSize: 12,
                     fontWeight: 700,
-                    color: '#5F6368',
+                    color: 'light-dark(#5F6368, #ababab)',
                     marginBottom: 6,
                   }}
                 >
@@ -3409,7 +3546,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     display: 'block',
                     fontSize: 12,
                     fontWeight: 700,
-                    color: '#5F6368',
+                    color: 'light-dark(#5F6368, #ababab)',
                     marginBottom: 6,
                   }}
                 >
@@ -3469,15 +3606,22 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     width: 34,
                     height: 34,
                     borderRadius: '50%',
-                    background: '#FEF7E0',
-                    color: '#B06000',
+                    background: 'light-dark(#FEF7E0, #0a0a0a)',
+                    color: 'light-dark(#B06000, #d6ac7a)',
                     display: 'grid',
                     placeItems: 'center',
                   }}
                 >
                   {Icons.key}
                 </div>
-                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: '#202124' }}>
+                <h3
+                  style={{
+                    margin: 0,
+                    fontSize: 18,
+                    fontWeight: 800,
+                    color: 'light-dark(#202124, #e4e4e4)',
+                  }}
+                >
                   Hard Reset Admin Password
                 </h3>
               </div>
@@ -3495,7 +3639,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 <div>
                   <p
                     style={{
-                      color: '#5F6368',
+                      color: 'light-dark(#5F6368, #ababab)',
                       fontSize: 14,
                       lineHeight: 1.6,
                       margin: '0 0 16px 0',
@@ -3506,7 +3650,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                   </p>
                   <div
                     style={{
-                      background: '#F8F9FA',
+                      background: 'light-dark(#F8F9FA, #0a0a0a)',
                       padding: 14,
                       borderRadius: 10,
                       border: '1px solid #E0E3E7',
@@ -3515,10 +3659,14 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     }}
                   >
                     <div>
-                      Login Email: <b style={{ color: '#202124' }}>{tenant.admin_email}</b>
+                      Login Email:{' '}
+                      <b style={{ color: 'light-dark(#202124, #e4e4e4)' }}>{tenant.admin_email}</b>
                     </div>
                     <div>
-                      Portal: <b style={{ color: '#1A73E8' }}>https://{tenant.slug}.nivaas.space</b>
+                      Portal:{' '}
+                      <b style={{ color: 'light-dark(#1A73E8, #ababab)' }}>
+                        https://{tenant.slug}.nivaas.space
+                      </b>
                     </div>
                   </div>
 
@@ -3539,8 +3687,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                 <div>
                   <div
                     style={{
-                      background: '#E6F4EA',
-                      color: '#1E8E3E',
+                      background: 'light-dark(#E6F4EA, #0a0a0a)',
+                      color: 'light-dark(#1E8E3E, #8ac49b)',
                       padding: '12px 16px',
                       borderRadius: 10,
                       fontSize: 13.5,
@@ -3553,8 +3701,8 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
 
                   <div
                     style={{
-                      background: '#0F172A',
-                      color: '#FFFFFF',
+                      background: 'light-dark(#0F172A, #161616)',
+                      color: 'light-dark(#FFFFFF, #f5f5f5)',
                       padding: 20,
                       borderRadius: 12,
                       marginBottom: 16,
@@ -3563,7 +3711,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                     <div
                       style={{
                         fontSize: 11,
-                        color: '#94A3B8',
+                        color: 'light-dark(#94A3B8, #ababab)',
                         fontWeight: 700,
                         letterSpacing: '0.05em',
                       }}
@@ -3575,13 +3723,19 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                         fontSize: 24,
                         fontWeight: 800,
                         fontFamily: 'monospace',
-                        color: '#FBBF24',
+                        color: 'light-dark(#FBBF24, #FBBF24)',
                         margin: '8px 0 14px',
                       }}
                     >
                       {resetResult.tempPassword}
                     </div>
-                    <div style={{ fontSize: 12, color: '#94A3B8', marginBottom: 14 }}>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'light-dark(#94A3B8, #ababab)',
+                        marginBottom: 14,
+                      }}
+                    >
                       Username: <b>{resetResult.adminUsername}</b>
                       <br />
                       Portal: <b>{resetResult.portalUrl}</b>
@@ -3596,7 +3750,7 @@ function ClientDetailPage({ tenantId, plans, onBack, say, onTenantUpdated }) {
                       }
                       style={{
                         background: copiedKey ? '#16A34A' : '#0284C7',
-                        color: '#FFFFFF',
+                        color: 'light-dark(#FFFFFF, #f5f5f5)',
                         border: 0,
                         fontWeight: 700,
                         fontSize: 13,
@@ -3653,10 +3807,17 @@ function PlansPage({ plans, onEditPlan }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       {/* Header */}
       <div>
-        <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: '0 0 4px 0' }}>
+        <h2
+          style={{
+            fontSize: 22,
+            fontWeight: 800,
+            color: 'light-dark(#202124, #e4e4e4)',
+            margin: '0 0 4px 0',
+          }}
+        >
           Subscription Tiers &amp; Entitlements
         </h2>
-        <div style={{ color: '#5F6368', fontSize: 14 }}>
+        <div style={{ color: 'light-dark(#5F6368, #ababab)', fontSize: 14 }}>
           Configure tenant pricing tiers, resource quotas, and feature flag entitlements
         </div>
       </div>
@@ -3767,7 +3928,7 @@ function PlansPage({ plans, onEditPlan }) {
                     fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: '0.06em',
-                    color: '#5F6368',
+                    color: 'light-dark(#5F6368, #ababab)',
                     textTransform: 'uppercase',
                     marginBottom: 14,
                   }}
@@ -3785,10 +3946,18 @@ function PlansPage({ plans, onEditPlan }) {
                 >
                   {features12.map((fName) => (
                     <div key={fName} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ color: '#1E8E3E', display: 'grid', placeItems: 'center' }}>
+                      <span
+                        style={{
+                          color: 'light-dark(#1E8E3E, #8ac49b)',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
                         {Icons.check}
                       </span>
-                      <span style={{ color: '#202124', fontWeight: 500 }}>{fName}</span>
+                      <span style={{ color: 'light-dark(#202124, #e4e4e4)', fontWeight: 500 }}>
+                        {fName}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -3832,10 +4001,17 @@ function EditPlanModal({ plan, onClose, onSave }) {
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: '#202124' }}>
+            <h3
+              style={{
+                margin: 0,
+                fontSize: 18,
+                fontWeight: 800,
+                color: 'light-dark(#202124, #e4e4e4)',
+              }}
+            >
               Edit Rate: {plan.name}
             </h3>
-            <div style={{ fontSize: 12, color: '#5F6368', marginTop: 2 }}>
+            <div style={{ fontSize: 12, color: 'light-dark(#5F6368, #ababab)', marginTop: 2 }}>
               {plan.tier_subtitle} ({plan.duration_text})
             </div>
           </div>
@@ -3854,7 +4030,7 @@ function EditPlanModal({ plan, onClose, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -3876,11 +4052,11 @@ function EditPlanModal({ plan, onClose, onSave }) {
                 border: '1px solid #DADCE0',
                 fontSize: 20,
                 fontWeight: 800,
-                color: '#1E8E3E',
+                color: 'light-dark(#1E8E3E, #8ac49b)',
                 outline: 'none',
               }}
             />
-            <div style={{ fontSize: 12, color: '#5F6368', marginTop: 6 }}>
+            <div style={{ fontSize: 12, color: 'light-dark(#5F6368, #ababab)', marginTop: 6 }}>
               Billed cycle: <b>{plan.duration_text}</b> &bull; Quotas: {plan.user_limit},{' '}
               {plan.leads_limit}
             </div>
@@ -3949,10 +4125,17 @@ function SettingsPage({ settings, onSave }) {
       style={{ maxWidth: 960, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 24 }}
     >
       <div>
-        <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: '0 0 4px 0' }}>
+        <h2
+          style={{
+            fontSize: 22,
+            fontWeight: 800,
+            color: 'light-dark(#202124, #e4e4e4)',
+            margin: '0 0 4px 0',
+          }}
+        >
           Platform &amp; Payment Settings
         </h2>
-        <div style={{ color: '#5F6368', fontSize: 14 }}>
+        <div style={{ color: 'light-dark(#5F6368, #ababab)', fontSize: 14 }}>
           Verified UPI and bank destinations displayed to tenants on the subscription paywall
         </div>
       </div>
@@ -3962,7 +4145,14 @@ function SettingsPage({ settings, onSave }) {
         className="nc-card"
         style={{ display: 'flex', flexDirection: 'column', gap: 20 }}
       >
-        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#202124' }}>
+        <h3
+          style={{
+            margin: 0,
+            fontSize: 16,
+            fontWeight: 800,
+            color: 'light-dark(#202124, #e4e4e4)',
+          }}
+        >
           Bank &amp; UPI Collection Details
         </h3>
 
@@ -3973,7 +4163,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4001,7 +4191,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4029,7 +4219,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4057,7 +4247,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4085,7 +4275,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4114,7 +4304,7 @@ function SettingsPage({ settings, onSave }) {
             display: 'flex',
             alignItems: 'flex-start',
             gap: 10,
-            color: '#374151',
+            color: 'light-dark(#374151, #e4e4e4)',
             fontSize: 13,
             lineHeight: 1.5,
           }}
@@ -4130,7 +4320,14 @@ function SettingsPage({ settings, onSave }) {
           </span>
         </label>
 
-        <h3 style={{ margin: '12px 0 0', fontSize: 16, fontWeight: 800, color: '#202124' }}>
+        <h3
+          style={{
+            margin: '12px 0 0',
+            fontSize: 16,
+            fontWeight: 800,
+            color: 'light-dark(#202124, #e4e4e4)',
+          }}
+        >
           Support Contact
         </h3>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
@@ -4140,7 +4337,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4165,7 +4362,7 @@ function SettingsPage({ settings, onSave }) {
                 display: 'block',
                 fontSize: 12,
                 fontWeight: 700,
-                color: '#5F6368',
+                color: 'light-dark(#5F6368, #ababab)',
                 marginBottom: 6,
               }}
             >
@@ -4224,7 +4421,7 @@ function SuperAdminLogin({ onLogin }) {
     <div
       style={{
         minHeight: '100vh',
-        background: '#F8F9FA',
+        background: 'light-dark(#F8F9FA, #0a0a0a)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -4236,7 +4433,7 @@ function SuperAdminLogin({ onLogin }) {
         style={{
           maxWidth: 960,
           width: '100%',
-          background: '#FFFFFF',
+          background: 'light-dark(#FFFFFF, #0a0a0a)',
           borderRadius: 24,
           border: '1px solid #E0E3E7',
           boxShadow: '0 25px 60px rgba(15, 23, 42, 0.08)',
@@ -4248,8 +4445,8 @@ function SuperAdminLogin({ onLogin }) {
         {/* Left Side */}
         <div
           style={{
-            background: '#0F172A',
-            color: '#FFFFFF',
+            background: 'light-dark(#0F172A, #161616)',
+            color: 'light-dark(#FFFFFF, #f5f5f5)',
             padding: 48,
             display: 'flex',
             flexDirection: 'column',
@@ -4261,7 +4458,9 @@ function SuperAdminLogin({ onLogin }) {
               <img src={logoImg} alt="Nivaas" style={{ width: 44, height: 44, borderRadius: 10 }} />
               <div>
                 <div style={{ fontSize: 24, fontWeight: 900 }}>Nivaas Console</div>
-                <div style={{ fontSize: 12, color: '#60A5FA', fontWeight: 600 }}>
+                <div
+                  style={{ fontSize: 12, color: 'light-dark(#60A5FA, #ababab)', fontWeight: 600 }}
+                >
                   Google Cloud SaaS Platform
                 </div>
               </div>
@@ -4271,7 +4470,14 @@ function SuperAdminLogin({ onLogin }) {
               <h1 style={{ fontSize: 26, fontWeight: 800, lineHeight: 1.3 }}>
                 Multi-Tenant Fleet &amp; Physical DB Isolation.
               </h1>
-              <p style={{ color: '#94A3B8', fontSize: 14, lineHeight: 1.6, marginTop: 12 }}>
+              <p
+                style={{
+                  color: 'light-dark(#94A3B8, #ababab)',
+                  fontSize: 14,
+                  lineHeight: 1.6,
+                  marginTop: 12,
+                }}
+              >
                 High-scale enterprise control plane for real estate builders. Dedicated PostgreSQL
                 database-per-client provisioning, payment verification &amp; dynamic subdomain
                 routing across India.
@@ -4279,7 +4485,7 @@ function SuperAdminLogin({ onLogin }) {
             </div>
           </div>
 
-          <div style={{ fontSize: 12, color: '#64748B' }}>
+          <div style={{ fontSize: 12, color: 'light-dark(#64748B, #ababab)' }}>
             Node: 200.234.46.234 &bull; Active on PostgreSQL 16
           </div>
         </div>
@@ -4293,18 +4499,27 @@ function SuperAdminLogin({ onLogin }) {
             justifyContent: 'center',
           }}
         >
-          <h2 style={{ fontSize: 22, fontWeight: 800, color: '#202124', margin: '0 0 6px 0' }}>
+          <h2
+            style={{
+              fontSize: 22,
+              fontWeight: 800,
+              color: 'light-dark(#202124, #e4e4e4)',
+              margin: '0 0 6px 0',
+            }}
+          >
             Super Administrator
           </h2>
-          <p style={{ color: '#5F6368', fontSize: 13.5, margin: '0 0 24px 0' }}>
+          <p
+            style={{ color: 'light-dark(#5F6368, #ababab)', fontSize: 13.5, margin: '0 0 24px 0' }}
+          >
             Sign in with your master credentials to manage tenants.
           </p>
 
           {error && (
             <div
               style={{
-                background: '#FCE8E6',
-                color: '#D93025',
+                background: 'light-dark(#FCE8E6, #111111)',
+                color: 'light-dark(#D93025, #eb938e)',
                 padding: '10px 14px',
                 borderRadius: 8,
                 fontSize: 13,
@@ -4325,7 +4540,7 @@ function SuperAdminLogin({ onLogin }) {
                   display: 'block',
                   fontSize: 12,
                   fontWeight: 700,
-                  color: '#5F6368',
+                  color: 'light-dark(#5F6368, #ababab)',
                   marginBottom: 6,
                 }}
               >
@@ -4352,7 +4567,7 @@ function SuperAdminLogin({ onLogin }) {
                   display: 'block',
                   fontSize: 12,
                   fontWeight: 700,
-                  color: '#5F6368',
+                  color: 'light-dark(#5F6368, #ababab)',
                   marginBottom: 6,
                 }}
               >

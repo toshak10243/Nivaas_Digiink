@@ -757,6 +757,13 @@ export async function runMigrations(db = pool) {
     ALTER TABLE finance_reminder_deliveries DROP CONSTRAINT IF EXISTS finance_reminder_deliveries_channel_check;
     ALTER TABLE finance_reminder_deliveries ADD CONSTRAINT finance_reminder_deliveries_channel_check
       CHECK (channel IN ('whatsapp','sms','email','in_app'));
+    ALTER TABLE finance_reminder_deliveries DROP CONSTRAINT IF EXISTS finance_reminder_deliveries_status_check;
+    ALTER TABLE finance_reminder_deliveries ADD CONSTRAINT finance_reminder_deliveries_status_check
+      CHECK (status IN ('reserved','sending','sent','failed','skipped','uncertain'));
+    ALTER TABLE finance_reminder_deliveries ADD COLUMN IF NOT EXISTS attempt_id uuid;
+    ALTER TABLE finance_reminder_deliveries ADD COLUMN IF NOT EXISTS review_note text;
+    ALTER TABLE finance_reminder_deliveries ADD COLUMN IF NOT EXISTS reviewed_by uuid REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE finance_reminder_deliveries ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
   `);
   await privatizeLegacyUploads(db);
   console.log('✓ Database migrations applied');

@@ -17,6 +17,7 @@
     "test:integration": "node test/run-integration.js",
     "test:integration:local": "node test/run-local-integration.js",
     "test:saas:acceptance": "node test/run-local-integration.js --acceptance",
+    "test:browser:local": "npm --prefix ../client run build && node test/run-local-integration.js --browser",
     "check:syntax": "node test/check-syntax.js",
     "verify:local": "npm run test:fast && npm run test:integration:local",
     "verify": "npm --prefix ../client run build && npm run check:syntax && npm test && npm run test:integration"
