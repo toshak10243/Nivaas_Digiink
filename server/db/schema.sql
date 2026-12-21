@@ -674,10 +674,14 @@ CREATE TABLE IF NOT EXISTS finance_reminder_deliveries (
   installment_id uuid NOT NULL REFERENCES finance_installments(id) ON DELETE CASCADE,
   kind text NOT NULL CHECK (kind IN ('before_3','before_1','overdue')),
   channel text NOT NULL CHECK (channel IN ('whatsapp','sms','email','in_app')),
-  status text NOT NULL CHECK (status IN ('sending','sent','failed','skipped')),
+  status text NOT NULL CHECK (status IN ('reserved','sending','sent','failed','skipped','uncertain')),
   error text,
   external_id text,
   updated_at timestamptz NOT NULL DEFAULT now(),
+  attempt_id uuid,
+  review_note text,
+  reviewed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_at timestamptz,
   UNIQUE (installment_id,kind,channel)
 );
 

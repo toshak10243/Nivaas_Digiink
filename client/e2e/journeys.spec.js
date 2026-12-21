@@ -35,6 +35,7 @@ async function switchDemoRole(page, role) {
     await page.getByRole('button', { name: 'Open profile menu' }).click();
     await page.locator('.profile-role-switch select').selectOption(role);
   }
+  await expect(page.locator('.shell')).toHaveAttribute('data-role', role);
 }
 
 test('builder admin reviews a home owner checklist and Finance loan', async ({ page }) => {
@@ -206,7 +207,7 @@ test('home owner sees the handover checklist and buyer timeline', async ({ page 
 test('EMI customer sees schedule, balance and a receipt', async ({ page }) => {
   await signIn(page, 'Home owner');
   await openPage(page, 'finance-portal', 'My EMIs', 'My EMIs');
-  await expect(page.getByRole('heading', { name: 'My EMIs' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'My EMIs', level: 2 })).toBeVisible();
   await expect(page.getByText('Financed principal', { exact: true })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Due date' })).toBeVisible();
   await page
@@ -230,8 +231,7 @@ test('admin reverses a receipt and the EMI customer sees the correction', async 
   await reversal.getByRole('button', { name: 'Reverse receipt' }).click();
   await expect(page.getByText('Duplicate bank entry in test')).toBeVisible();
   await loan.getByRole('button', { name: 'Done' }).click();
-  await page.getByRole('button', { name: 'Open profile menu' }).click();
-  await page.locator('.profile-role-switch select').selectOption('customer');
+  await switchDemoRole(page, 'customer');
   await openPage(page, 'finance-portal', 'My EMIs', 'My EMIs');
   await expect(page.getByRole('button', { name: /Reversed/ })).toBeVisible();
   await page.getByRole('button', { name: /Reversed/ }).click();

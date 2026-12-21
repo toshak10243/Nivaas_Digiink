@@ -107,7 +107,7 @@ export default function Bookings({ me, say, go, params }) {
                       style={{
                         whiteSpace: 'nowrap',
                         border: '1px solid rgba(99,102,241,0.35)',
-                        color: '#4f46e5',
+                        color: 'light-dark(#4f46e5, #e4e4e4)',
                         background: 'rgba(99,102,241,0.06)',
                       }}
                       onClick={() => go('bookings/' + b.id)}
@@ -627,7 +627,10 @@ function RegistryDayManager({ b, me, say, refresh }) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <b style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Icon name="file" style={{ width: 16, height: 16, color: '#4f46e5' }} />
+              <Icon
+                name="file"
+                style={{ width: 16, height: 16, color: 'light-dark(#4f46e5, #e4e4e4)' }}
+              />
               Registry Day Manager
             </b>
             <span className="muted" style={{ display: 'block', fontSize: 12 }}>

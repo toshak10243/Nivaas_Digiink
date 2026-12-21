@@ -115,8 +115,11 @@ export default function Login({ onDone, notice }) {
           </div>
 
           <div className="login-trust-footer">
-            <Icon name="checkCircle" style={{ width: 16, height: 16, color: '#10b981' }} />
-            <span>RERA Compliant | Enterprise Grade | Real-Time WhatsApp Engine</span>
+            <Icon
+              name="checkCircle"
+              style={{ width: 16, height: 16, color: 'light-dark(#10b981, #83dbbd)' }}
+            />
+            <span>Nivaas ? Your real estate workspace</span>
           </div>
         </div>
 
@@ -126,8 +129,18 @@ export default function Login({ onDone, notice }) {
             <div className="login-mobile-logo">
               <img src={logoImg} alt="Nivaas" style={{ width: 38, height: 38, borderRadius: 10 }} />
               <div>
-                <b style={{ fontSize: 20, display: 'block', color: '#0f172a' }}>Nivaas</b>
-                <span style={{ fontSize: 11, color: '#64748b', textTransform: 'uppercase' }}>
+                <b
+                  style={{ fontSize: 20, display: 'block', color: 'light-dark(#0f172a, #e4e4e4)' }}
+                >
+                  Nivaas
+                </b>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: 'light-dark(#64748b, #ababab)',
+                    textTransform: 'uppercase',
+                  }}
+                >
                   Real Estate OS
                 </span>
               </div>
@@ -154,9 +167,20 @@ export default function Login({ onDone, notice }) {
                     </span>
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <b style={{ display: 'block', fontSize: 14 }}>{l}</b>
-                      <span style={{ display: 'block', fontSize: 12, color: '#64748b' }}>{d}</span>
+                      <span
+                        style={{
+                          display: 'block',
+                          fontSize: 12,
+                          color: 'light-dark(#64748b, #ababab)',
+                        }}
+                      >
+                        {d}
+                      </span>
                     </span>
-                    <Icon name="arrow" style={{ width: 16, height: 16, color: '#94a3b8' }} />
+                    <Icon
+                      name="arrow"
+                      style={{ width: 16, height: 16, color: 'light-dark(#94a3b8, #ababab)' }}
+                    />
                   </button>
                 ))}
               </div>
@@ -174,8 +198,8 @@ export default function Login({ onDone, notice }) {
                 {notice && (
                   <div
                     style={{
-                      background: '#fef2f2',
-                      color: '#b91c1c',
+                      background: 'light-dark(#fef2f2, #0a0a0a)',
+                      color: 'light-dark(#b91c1c, #db8989)',
                       border: '1px solid #fecaca',
                       borderRadius: 10,
                       padding: '10px 14px',
@@ -270,7 +294,12 @@ export default function Login({ onDone, notice }) {
                 {import.meta.env.DEV && mode === 'login' && (
                   <div style={{ marginTop: 20, paddingTop: 14, borderTop: '1px solid #e2e8f0' }}>
                     <div
-                      style={{ fontSize: 12, color: '#64748b', marginBottom: 8, fontWeight: 600 }}
+                      style={{
+                        fontSize: 12,
+                        color: 'light-dark(#64748b, #ababab)',
+                        marginBottom: 8,
+                        fontWeight: 600,
+                      }}
                     >
                       Quick sample accounts (Dev only):
                     </div>
@@ -282,9 +311,9 @@ export default function Login({ onDone, notice }) {
                           className="btn sm ghost"
                           style={{
                             fontSize: 11.5,
-                            background: '#f8fafc',
+                            background: 'light-dark(#f8fafc, #0a0a0a)',
                             border: '1px solid #e2e8f0',
-                            color: '#334155',
+                            color: 'light-dark(#334155, #e4e4e4)',
                           }}
                           onClick={() => {
                             setF({ ...f, email: em, password: pw });

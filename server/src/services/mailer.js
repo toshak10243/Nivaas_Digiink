@@ -13,6 +13,9 @@ function getTransporter() {
     host: config.smtp.host,
     port: config.smtp.port,
     secure: config.smtp.secure,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 30000,
     auth: {
       user: config.smtp.user,
       pass: config.smtp.pass,

@@ -8,7 +8,7 @@ Live deployment: `root@200.234.46.234`, application `/var/www/nivaas`, PM2 proce
 - Compose email opens the user's email app with BCC recipients; it does not send mail from the server.
 - Lead details save preferences and task/document checklists to PostgreSQL. Preferences can be used as filters. Task checkboxes record checklist completion; pipeline and visit status are managed separately.
 
-Validation: from `server`, run `npm run test:checkboxes` against an initialized development database. It creates temporary test organizations and removes them in a finally block. Do not run this test against production. From `client`, run `npm run build`.
+Validation: from `server`, run `npm run test:fast` and `npm run test:integration:local`. The integration runner requires local PostgreSQL credentials with permission to create temporary test databases and removes those databases afterward. From `client`, run `npm run test:e2e` after installing dependencies and Playwright Chromium. The older `checkbox-integration.mjs` is a legacy manual harness, not a maintained npm script. Do not run it against production.
 
 Back up source and database before deploying. Keep server/.env and uploads on the VPS. Run `node db/migrations.js` from the server directory, then restart only the `nivaas` PM2 process. Verify `/health` and compare the served JS/CSS hashes with the release build.
 

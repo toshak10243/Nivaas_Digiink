@@ -58,7 +58,7 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
         style={{
           width: '100%',
           maxWidth: 480,
-          background: '#ffffff',
+          background: 'light-dark(#ffffff, #0a0a0a)',
           borderRadius: 16,
           boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
           overflow: 'hidden',
@@ -70,7 +70,7 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
           style={{
             background: 'linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%)',
             padding: '28px 24px',
-            color: '#ffffff',
+            color: 'light-dark(#ffffff, #f5f5f5)',
             textAlign: 'center',
           }}
         >
@@ -92,7 +92,7 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
           <h2 style={{ margin: '0 0 6px 0', fontSize: 20, fontWeight: 800 }}>
             Set Your Permanent Password
           </h2>
-          <div style={{ fontSize: 13.5, color: '#DBEAFE' }}>
+          <div style={{ fontSize: 13.5, color: 'light-dark(#DBEAFE, #f5f5f5)' }}>
             Namaste <b>{me?.user?.name}</b>! Please replace your temporary password with a secure
             permanent one to activate your workspace.
           </div>
@@ -106,9 +106,9 @@ export default function ForceChangePasswordModal({ me, reloadMe, say }) {
           {error && (
             <div
               style={{
-                background: '#FEE2E2',
+                background: 'light-dark(#FEE2E2, #111111)',
                 border: '1px solid #FCA5A5',
-                color: '#DC2626',
+                color: 'light-dark(#DC2626, #ed8e8e)',
                 padding: '10px 14px',
                 borderRadius: 8,
                 fontSize: 13,

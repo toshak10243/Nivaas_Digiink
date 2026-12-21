@@ -116,8 +116,8 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
           width: '94%',
           maxHeight: '92vh',
           overflowY: 'auto',
-          background: '#0f172a',
-          color: '#f8fafc',
+          background: 'light-dark(#0f172a, #161616)',
+          color: 'light-dark(#f8fafc, #f5f5f5)',
           border: '1px solid #334155',
           borderRadius: 16,
           padding: '24px 28px',
@@ -135,8 +135,8 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
               <span
                 style={{
-                  background: '#38bdf8',
-                  color: '#0f172a',
+                  background: 'light-dark(#38bdf8, #161616)',
+                  color: 'light-dark(#0f172a, #e4e4e4)',
                   fontSize: 11,
                   fontWeight: 800,
                   padding: '2px 8px',
@@ -149,8 +149,8 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
               {billing?.is_expired && (
                 <span
                   style={{
-                    background: '#ef4444',
-                    color: '#fff',
+                    background: 'light-dark(#ef4444, #161616)',
+                    color: 'light-dark(#fff, #f5f5f5)',
                     fontSize: 11,
                     fontWeight: 700,
                     padding: '2px 8px',
@@ -161,10 +161,17 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                 </span>
               )}
             </div>
-            <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: '#fff' }}>
+            <h2
+              style={{
+                margin: 0,
+                fontSize: 22,
+                fontWeight: 800,
+                color: 'light-dark(#fff, #f5f5f5)',
+              }}
+            >
               Choose Your Nivaas Builder Plan
             </h2>
-            <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: 13 }}>
+            <p style={{ margin: '4px 0 0', color: 'light-dark(#94a3b8, #ababab)', fontSize: 13 }}>
               Full AI Real Estate Suite · Dedicated Database · WhatsApp Automation · Zero Hidden
               Charges
             </p>
@@ -173,7 +180,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
             className="iconbtn"
             onClick={onClose}
             aria-label="Close modal"
-            style={{ color: '#94a3b8' }}
+            style={{ color: 'light-dark(#94a3b8, #ababab)' }}
           >
             <Icon name="x" />
           </button>
@@ -194,14 +201,21 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                color: '#facc15',
+                color: 'light-dark(#facc15, #facc15)',
                 fontWeight: 700,
                 fontSize: 14,
               }}
             >
               <Icon name="clock" /> Payment Verification In Progress
             </div>
-            <p style={{ margin: '4px 0 0', color: '#fef08a', fontSize: 12.5, lineHeight: 1.5 }}>
+            <p
+              style={{
+                margin: '4px 0 0',
+                color: 'light-dark(#fef08a, #fef08a)',
+                fontSize: 12.5,
+                lineHeight: 1.5,
+              }}
+            >
               Your receipt is under review.{' '}
               {billing?.is_expired
                 ? 'Editing will resume once payment is approved.'
@@ -267,8 +281,8 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                       position: 'absolute',
                       top: -10,
                       right: 12,
-                      background: '#2563eb',
-                      color: '#fff',
+                      background: 'light-dark(#2563eb, #161616)',
+                      color: 'light-dark(#fff, #f5f5f5)',
                       fontSize: 10,
                       fontWeight: 800,
                       padding: '2px 8px',
@@ -284,8 +298,8 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                       position: 'absolute',
                       top: -10,
                       right: 12,
-                      background: '#10b981',
-                      color: '#fff',
+                      background: 'light-dark(#10b981, #161616)',
+                      color: 'light-dark(#fff, #f5f5f5)',
                       fontSize: 10,
                       fontWeight: 800,
                       padding: '2px 8px',
@@ -305,11 +319,25 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                 >
                   {p.name}
                 </div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: '#fff', marginBottom: 4 }}>
+                <div
+                  style={{
+                    fontSize: 22,
+                    fontWeight: 800,
+                    color: 'light-dark(#fff, #f5f5f5)',
+                    marginBottom: 4,
+                  }}
+                >
                   ₹{p.price.toLocaleString('en-IN')}
                 </div>
                 {p.discountNote && (
-                  <div style={{ fontSize: 11, color: '#10b981', fontWeight: 600, marginBottom: 8 }}>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: 'light-dark(#10b981, #83dbbd)',
+                      fontWeight: 600,
+                      marginBottom: 8,
+                    }}
+                  >
                     {p.discountNote}
                   </div>
                 )}
@@ -318,7 +346,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     margin: '8px 0 0',
                     paddingLeft: 14,
                     fontSize: 11.5,
-                    color: '#94a3b8',
+                    color: 'light-dark(#94a3b8, #ababab)',
                     lineHeight: 1.4,
                     flex: 1,
                   }}
@@ -337,7 +365,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
         {/* Payment & Screenshot Submission Section */}
         <div
           style={{
-            background: '#1e293b',
+            background: 'light-dark(#1e293b, #161616)',
             border: '1px solid #334155',
             borderRadius: 12,
             padding: 20,
@@ -359,7 +387,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     margin: '0 0 12px',
                     fontSize: 15,
                     fontWeight: 700,
-                    color: '#38bdf8',
+                    color: 'light-dark(#38bdf8, #ababab)',
                     display: 'flex',
                     alignItems: 'center',
                     gap: 6,
@@ -371,7 +399,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
 
                 <div
                   style={{
-                    background: '#0f172a',
+                    background: 'light-dark(#0f172a, #161616)',
                     border: '1px solid #334155',
                     borderRadius: 8,
                     padding: 14,
@@ -382,7 +410,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     style={{
                       fontSize: 11.5,
                       fontWeight: 700,
-                      color: '#94a3b8',
+                      color: 'light-dark(#94a3b8, #ababab)',
                       textTransform: 'uppercase',
                       marginBottom: 6,
                     }}
@@ -396,7 +424,13 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                       alignItems: 'center',
                     }}
                   >
-                    <code style={{ fontSize: 15, fontWeight: 700, color: '#38bdf8' }}>
+                    <code
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 700,
+                        color: 'light-dark(#38bdf8, #ababab)',
+                      }}
+                    >
                       {methods.upi.upiId}
                     </code>
                     <button
@@ -408,14 +442,16 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                       {copiedKey === 'upi' ? '✓ Copied' : 'Copy UPI'}
                     </button>
                   </div>
-                  <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
+                  <div
+                    style={{ fontSize: 11, color: 'light-dark(#64748b, #ababab)', marginTop: 4 }}
+                  >
                     Scan on PhonePe / Google Pay / Paytm / BHIM
                   </div>
                 </div>
 
                 <div
                   style={{
-                    background: '#0f172a',
+                    background: 'light-dark(#0f172a, #161616)',
                     border: '1px solid #334155',
                     borderRadius: 8,
                     padding: 14,
@@ -425,14 +461,20 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     style={{
                       fontSize: 11.5,
                       fontWeight: 700,
-                      color: '#94a3b8',
+                      color: 'light-dark(#94a3b8, #ababab)',
                       textTransform: 'uppercase',
                       marginBottom: 6,
                     }}
                   >
                     Bank Current Account (NEFT / RTGS / IMPS)
                   </div>
-                  <div style={{ fontSize: 12.5, lineHeight: 1.6, color: '#cbd5e1' }}>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      lineHeight: 1.6,
+                      color: 'light-dark(#cbd5e1, #ababab)',
+                    }}
+                  >
                     <div>
                       <b>Beneficiary:</b> {methods.bank.accountName}
                     </div>
@@ -445,7 +487,9 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     >
                       <span>
                         <b>A/C No:</b>{' '}
-                        <code style={{ color: '#fff' }}>{methods.bank.accountNumber}</code>
+                        <code style={{ color: 'light-dark(#fff, #f5f5f5)' }}>
+                          {methods.bank.accountNumber}
+                        </code>
                       </span>
                       <button
                         type="button"
@@ -464,7 +508,10 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                       }}
                     >
                       <span>
-                        <b>IFSC:</b> <code style={{ color: '#fff' }}>{methods.bank.ifscCode}</code>
+                        <b>IFSC:</b>{' '}
+                        <code style={{ color: 'light-dark(#fff, #f5f5f5)' }}>
+                          {methods.bank.ifscCode}
+                        </code>
                       </span>
                       <button
                         type="button"
@@ -488,7 +535,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                   border: '1px solid #f59e0b',
                   borderRadius: 8,
                   padding: 16,
-                  color: '#fcd34d',
+                  color: 'light-dark(#fcd34d, #fcd34d)',
                   lineHeight: 1.5,
                 }}
               >
@@ -509,7 +556,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                   margin: '0 0 12px',
                   fontSize: 15,
                   fontWeight: 700,
-                  color: '#10b981',
+                  color: 'light-dark(#10b981, #83dbbd)',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
@@ -524,7 +571,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     display: 'block',
                     fontSize: 12,
                     fontWeight: 600,
-                    color: '#cbd5e1',
+                    color: 'light-dark(#cbd5e1, #ababab)',
                     marginBottom: 4,
                   }}
                 >
@@ -534,9 +581,9 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                   className="select"
                   style={{
                     width: '100%',
-                    background: '#0f172a',
-                    borderColor: '#334155',
-                    color: '#fff',
+                    background: 'light-dark(#0f172a, #161616)',
+                    borderColor: 'light-dark(#334155, #303030)',
+                    color: 'light-dark(#fff, #f5f5f5)',
                   }}
                   value={paymentMode}
                   onChange={(e) => setPaymentMode(e.target.value)}
@@ -553,7 +600,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     display: 'block',
                     fontSize: 12,
                     fontWeight: 600,
-                    color: '#cbd5e1',
+                    color: 'light-dark(#cbd5e1, #ababab)',
                     marginBottom: 4,
                   }}
                 >
@@ -564,9 +611,9 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                   className="input"
                   style={{
                     width: '100%',
-                    background: '#0f172a',
-                    borderColor: '#334155',
-                    color: '#fff',
+                    background: 'light-dark(#0f172a, #161616)',
+                    borderColor: 'light-dark(#334155, #303030)',
+                    color: 'light-dark(#fff, #f5f5f5)',
                     fontSize: 13,
                   }}
                   placeholder="e.g. 432198765432 or UPI Ref No"
@@ -582,7 +629,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                     display: 'block',
                     fontSize: 12,
                     fontWeight: 600,
-                    color: '#cbd5e1',
+                    color: 'light-dark(#cbd5e1, #ababab)',
                     marginBottom: 4,
                   }}
                 >
@@ -592,7 +639,7 @@ export default function RenewSubscriptionModal({ isOpen, onClose, billing, onRen
                   type="file"
                   accept="image/*,application/pdf"
                   onChange={handleFileChange}
-                  style={{ fontSize: 12, color: '#94a3b8' }}
+                  style={{ fontSize: 12, color: 'light-dark(#94a3b8, #ababab)' }}
                   required
                 />
                 {previewUrl && (

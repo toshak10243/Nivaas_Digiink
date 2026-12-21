@@ -163,6 +163,7 @@ npm run check:syntax
 npm run test:fast
 npm run verify:local
 npm run test:saas:acceptance
+npm run test:browser:local
 ```
 
 - `npm test` runs unit tests without a database.
@@ -170,6 +171,7 @@ npm run test:saas:acceptance
 - `npm run test:fast` builds the client and runs syntax and unit checks.
 - `npm run verify:local` runs the build, syntax, unit, and API integration checks with temporary databases on local PostgreSQL. The account in `server/.env` `DATABASE_URL` needs permission to create and drop test databases.
 - `npm run test:saas:acceptance` provisions two builders through the Super Admin API and verifies workspace and buyer access, renewals, provider callbacks, visit reminders, and independent recovery. It uses simulated provider responses and disposable PostgreSQL databases. Install `pg_dump` and `pg_restore` or set `PG_BIN` to their directory.
+- `npm run test:browser:local` builds the real client and runs the database integration suite with an additional Chromium journey that signs in, creates a lead, reloads its persisted data and checks theme persistence. Install client dependencies and Playwright Chromium first. The runner uses disposable local databases.
 
 Browser journeys run separately from `npm run verify:local` in `server/`. From `client/`, install the Chromium test browser once and run the desktop and mobile suite:
 
@@ -273,3 +275,7 @@ server/       Express API, database schema/migrations, and tests
 shared/       Shared sample and seed data
 deploy/       Reverse proxy, process manager, backup, and restore files
 ```
+
+### Install Nivaas on a device
+
+Use **Download app** in the workspace or platform sidebar. Chrome and Edge can offer a native install dialog; iPhone/iPad users get Safari Add to Home Screen instructions, and Mac Safari users get Add to Dock instructions. Availability depends on browser support. Deploy over HTTPS with the manifest, service worker and icon files from `client/dist`. The CRM requires internet; offline navigation shows a reconnect page without caching customer data. Run `npm --prefix client run test:pwa` to verify the production app installation assets and worker.

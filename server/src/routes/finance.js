@@ -161,6 +161,54 @@ async function recordReceipt(t, loan, input, targetInstallmentId = null, kind = 
 }
 
 r.get(
+  '/finance/reminders',
+  allow('admin'),
+  h(async (req, res) => {
+    res.json(
+      await many(
+        `SELECT d.id,d.channel,d.status,d.error,d.updated_at,d.review_note,
+    f.applicant_name,f.id AS loan_id,u.unit_no,fi.due_date::text AS due_date
+    FROM finance_reminder_deliveries d JOIN finance_installments fi ON fi.id=d.installment_id
+    JOIN finance_loans f ON f.id=fi.loan_id JOIN bookings b ON b.id=f.booking_id
+    JOIN units u ON u.id=b.unit_id WHERE d.org_id=$1 AND d.status IN ('failed','uncertain')
+    ORDER BY (d.status='uncertain') DESC,d.updated_at DESC LIMIT 100`,
+        [req.user.org],
+      ),
+    );
+  }),
+);
+
+r.post(
+  '/finance/reminders/:id/review',
+  allow('admin'),
+  h(async (req, res) => {
+    uuid(req.params.id, 'Reminder ID');
+    const note = text(req.body?.note, 'Review note', { optional: false, max: 1000 });
+    const action = req.body?.action;
+    if (!['retry', 'confirmed_sent'].includes(action))
+      throw fail(400, 'Choose retry or confirmed_sent');
+    const result = await tx(async (t) => {
+      const row = await t.one(
+        `SELECT * FROM finance_reminder_deliveries WHERE id=$1 AND org_id=$2 FOR UPDATE`,
+        [req.params.id, req.user.org],
+      );
+      if (!row) throw fail(404, 'Reminder not found');
+      if (!['failed', 'uncertain'].includes(row.status))
+        throw fail(409, 'This reminder has already changed. Refresh and review again.');
+      if (row.status === 'uncertain' && req.body?.provider_checked !== true)
+        throw fail(400, 'Check provider delivery history before resolving an uncertain reminder');
+      return t.one(
+        `UPDATE finance_reminder_deliveries SET status=$3,review_note=$4,reviewed_by=$5,
+      reviewed_at=now(),updated_at=CASE WHEN $3='failed' THEN now()-interval '2 hours' ELSE now() END,
+      error=NULL,attempt_id=NULL WHERE id=$1 AND org_id=$2 RETURNING id,status`,
+        [row.id, req.user.org, action === 'retry' ? 'failed' : 'sent', note, req.user.id],
+      );
+    });
+    res.json(result);
+  }),
+);
+
+r.get(
   '/finance/plans',
   allowModule('finance'),
   h(async (req, res) => {

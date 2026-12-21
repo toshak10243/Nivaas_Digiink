@@ -129,7 +129,19 @@ app.use((err, req, res, _next) => {
 // The built React app (client/dist), with path routing for /s/:token and every screen
 const dist = path.join(dir, '../../client/dist');
 if (fs.existsSync(dist)) {
-  app.use(express.static(dist, { index: false, maxAge: '1h' }));
+  app.use(
+    express.static(dist, {
+      index: false,
+      maxAge: '1h',
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+        if (filePath.endsWith('manifest.webmanifest'))
+          res.setHeader('Content-Type', 'application/manifest+json');
+      },
+    }),
+  );
   app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 }
 

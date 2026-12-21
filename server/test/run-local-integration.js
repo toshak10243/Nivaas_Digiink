@@ -47,7 +47,11 @@ try {
     created.push(databaseName);
     const result = spawnSync(process.execPath, ['--test', 'test/integration.test.js'], {
       stdio: 'inherit',
-      env: { ...process.env, TEST_DATABASE_URL: temporaryUrl.toString() },
+      env: {
+        ...process.env,
+        TEST_DATABASE_URL: temporaryUrl.toString(),
+        TEST_REAL_BROWSER: process.argv.includes('--browser') ? '1' : '0',
+      },
     });
     exitCode = result.status ?? 1;
     if (result.error) throw result.error;

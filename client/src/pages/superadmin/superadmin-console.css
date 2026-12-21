@@ -7,17 +7,9 @@
   height: 100vh;
   width: 100vw;
   overflow: hidden;
-  background: #f8f9fa;
-  color: #202124;
-  font-family:
-    'Plus Jakarta Sans',
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Roboto,
-    Helvetica,
-    Arial,
-    sans-serif;
+  background: light-dark(#f8f9fa, #0a0a0a);
+  color: light-dark(#202124, #e4e4e4);
+  font-family: var(--f-body);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -25,8 +17,8 @@
 .nc-sidebar {
   width: 260px;
   min-width: 260px;
-  background: #0f172a;
-  color: #94a3b8;
+  background: light-dark(#0f172a, #161616);
+  color: light-dark(#94a3b8, #ababab);
   display: flex;
   flex-direction: column;
   padding: 20px 16px;
@@ -42,14 +34,14 @@
   padding: 4px 8px 18px;
 }
 .nc-brand-title {
-  color: #ffffff;
+  color: light-dark(#ffffff, #f5f5f5);
   font-size: 19px;
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.1;
 }
 .nc-brand-sub {
-  color: #60a5fa;
+  color: light-dark(#60a5fa, #ababab);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -61,7 +53,7 @@
   gap: 6px;
   border: 1px solid rgba(59, 130, 246, 0.4);
   background: rgba(59, 130, 246, 0.1);
-  color: #93c5fd;
+  color: light-dark(#93c5fd, #ababab);
   font-size: 11px;
   font-weight: 700;
   padding: 4px 10px;
@@ -85,7 +77,7 @@
   border-radius: 100px;
   font-size: 14px;
   font-weight: 600;
-  color: #94a3b8;
+  color: light-dark(#94a3b8, #ababab);
   text-decoration: none;
   cursor: pointer;
   background: transparent;
@@ -95,12 +87,12 @@
   transition: all 0.15s ease;
 }
 .nc-nav-item:hover {
-  color: #ffffff;
+  color: light-dark(#ffffff, #f5f5f5);
   background: rgba(255, 255, 255, 0.06);
 }
 .nc-nav-item.active {
-  background: #1a73e8;
-  color: #ffffff;
+  background: light-dark(#1a73e8, #161616);
+  color: light-dark(#ffffff, #f5f5f5);
   font-weight: 700;
   box-shadow: 0 4px 14px rgba(26, 115, 232, 0.4);
 }
@@ -115,7 +107,7 @@
   padding: 2px 8px;
   border-radius: 100px;
   background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+  color: light-dark(#fff, #f5f5f5);
   font-weight: 700;
 }
 
@@ -139,8 +131,8 @@
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: #1a73e8;
-  color: #ffffff;
+  background: light-dark(#1a73e8, #161616);
+  color: light-dark(#ffffff, #f5f5f5);
   font-weight: 800;
   font-size: 13px;
   display: grid;
@@ -150,7 +142,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #f87171;
+  color: light-dark(#f87171, #fbb5b5);
   background: transparent;
   border: 0;
   font-size: 13.5px;
@@ -172,14 +164,14 @@
   min-width: 0;
   height: 100vh;
   overflow: hidden;
-  background: #f8f9fa;
+  background: light-dark(#f8f9fa, #0a0a0a);
 }
 
 /* Topbar */
 .nc-topbar {
   min-height: 64px;
-  background: #ffffff;
-  border-bottom: 1px solid #e0e3e7;
+  background: light-dark(#ffffff, #0a0a0a);
+  border-bottom: 1px solid light-dark(#e0e3e7, #303030);
   padding: 10px 24px;
   display: flex;
   align-items: center;
@@ -189,20 +181,20 @@
 }
 .nc-breadcrumb {
   font-size: 12px;
-  color: #5f6368;
+  color: light-dark(#5f6368, #ababab);
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .nc-breadcrumb-link {
-  color: #1a73e8;
+  color: light-dark(#1a73e8, #ababab);
   text-decoration: none;
   font-weight: 600;
 }
 .nc-topbar-title {
   font-size: 18px;
   font-weight: 800;
-  color: #202124;
+  color: light-dark(#202124, #e4e4e4);
   margin: 0;
   line-height: 1.2;
   white-space: nowrap;
@@ -216,25 +208,25 @@
 }
 .nc-top-search input {
   width: 100%;
-  background: #f1f3f4;
+  background: light-dark(#f1f3f4, #0a0a0a);
   border: 1px solid transparent;
   border-radius: 100px;
   padding: 8px 16px 8px 38px;
   font-size: 13px;
-  color: #202124;
+  color: light-dark(#202124, #e4e4e4);
   outline: none;
   transition: all 0.2s;
 }
 .nc-top-search input:focus {
-  background: #ffffff;
-  border-color: #1a73e8;
+  background: light-dark(#ffffff, #0a0a0a);
+  border-color: light-dark(#1a73e8, #303030);
   box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.15);
 }
 .nc-top-search-icon {
   position: absolute;
   left: 14px;
   top: 9px;
-  color: #5f6368;
+  color: light-dark(#5f6368, #ababab);
   width: 16px;
   height: 16px;
 }
@@ -246,7 +238,7 @@
 }
 .nc-clock-badge {
   font-size: 12px;
-  color: #5f6368;
+  color: light-dark(#5f6368, #ababab);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -254,8 +246,8 @@
 }
 .nc-master-pill {
   border: 1px solid rgba(26, 115, 232, 0.3);
-  background: #e8f0fe;
-  color: #1a73e8;
+  background: light-dark(#e8f0fe, #111111);
+  color: light-dark(#1a73e8, #ababab);
   font-size: 11px;
   font-weight: 700;
   padding: 4px 10px;
@@ -278,8 +270,8 @@
 
 /* Cards & Glassmorphic Shadows */
 .nc-card {
-  background: #ffffff;
-  border: 1px solid #e0e3e7;
+  background: light-dark(#ffffff, #0a0a0a);
+  border: 1px solid light-dark(#e0e3e7, #303030);
   border-radius: 16px;
   padding: 24px;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.02);
@@ -296,34 +288,34 @@
   font-weight: 600;
   cursor: pointer;
   transition: all 0.18s;
-  border: 1px solid #dadce0;
-  background: #ffffff;
-  color: #202124;
+  border: 1px solid light-dark(#dadce0, #303030);
+  background: light-dark(#ffffff, #0a0a0a);
+  color: light-dark(#202124, #e4e4e4);
 }
 .nc-btn:hover {
-  background: #f8f9fa;
-  border-color: #bdc1c6;
+  background: light-dark(#f8f9fa, #0a0a0a);
+  border-color: light-dark(#bdc1c6, #303030);
 }
 .nc-btn-primary {
-  background: #1a73e8 !important;
-  color: #ffffff !important;
-  border: 1px solid #1a73e8 !important;
+  background: light-dark(#1a73e8, #161616) !important;
+  color: light-dark(#ffffff, #f5f5f5) !important;
+  border: 1px solid light-dark(#1a73e8, #303030) !important;
   box-shadow: 0 2px 8px rgba(26, 115, 232, 0.3);
 }
 .nc-btn-primary:hover {
-  background: #0b57d0 !important;
+  background: light-dark(#0b57d0, #161616) !important;
   box-shadow: 0 4px 12px rgba(26, 115, 232, 0.45);
 }
 .nc-btn-dark {
-  background: #0f172a !important;
-  color: #ffffff !important;
-  border: 1px solid #0f172a !important;
+  background: light-dark(#0f172a, #161616) !important;
+  color: light-dark(#ffffff, #f5f5f5) !important;
+  border: 1px solid light-dark(#0f172a, #303030) !important;
 }
 
 /* Hero Alert Box in Dashboard */
 .nc-hero-box {
-  background: #ffffff;
-  border: 1px solid #e0e3e7;
+  background: light-dark(#ffffff, #0a0a0a);
+  border: 1px solid light-dark(#e0e3e7, #303030);
   border-radius: 16px;
   padding: 20px 24px;
   display: flex;
@@ -351,8 +343,8 @@
 }
 
 .nc-kpi-card {
-  background: #ffffff;
-  border: 1px solid #e0e3e7;
+  background: light-dark(#ffffff, #0a0a0a);
+  border: 1px solid light-dark(#e0e3e7, #303030);
   border-radius: 16px;
   padding: 20px 22px;
   display: flex;
@@ -370,18 +362,18 @@
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: #5f6368;
+  color: light-dark(#5f6368, #ababab);
   text-transform: uppercase;
 }
 .nc-kpi-val {
   font-size: 28px;
   font-weight: 800;
-  color: #202124;
+  color: light-dark(#202124, #e4e4e4);
   line-height: 1.1;
 }
 .nc-kpi-sub {
   font-size: 12px;
-  color: #5f6368;
+  color: light-dark(#5f6368, #ababab);
   margin-top: 6px;
 }
 .nc-icon-badge {
@@ -409,18 +401,18 @@
   font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: #5f6368;
-  border-bottom: 1px solid #e0e3e7;
-  background: #ffffff;
+  color: light-dark(#5f6368, #ababab);
+  border-bottom: 1px solid light-dark(#e0e3e7, #303030);
+  background: light-dark(#ffffff, #0a0a0a);
   white-space: nowrap;
 }
 .nc-table td {
   padding: 16px 18px;
-  border-bottom: 1px solid #f1f3f4;
+  border-bottom: 1px solid light-dark(#f1f3f4, #303030);
   vertical-align: middle;
 }
 .nc-table tr:hover td {
-  background: #f8f9fa;
+  background: light-dark(#f8f9fa, #0a0a0a);
 }
 .nc-table tr:last-child td {
   border-bottom: 0;
@@ -438,24 +430,24 @@
   letter-spacing: 0.02em;
 }
 .nc-pill-green {
-  background: #e6f4ea;
-  color: #1e8e3e;
-  border: 1px solid #ceead6;
+  background: light-dark(#e6f4ea, #0a0a0a);
+  color: light-dark(#1e8e3e, #8ac49b);
+  border: 1px solid light-dark(#ceead6, #303030);
 }
 .nc-pill-blue {
-  background: #e8f0fe;
-  color: #1a73e8;
-  border: 1px solid #d2e3fc;
+  background: light-dark(#e8f0fe, #111111);
+  color: light-dark(#1a73e8, #ababab);
+  border: 1px solid light-dark(#d2e3fc, #303030);
 }
 .nc-pill-yellow {
-  background: #fef7e0;
-  color: #b06000;
-  border: 1px solid #feefc3;
+  background: light-dark(#fef7e0, #0a0a0a);
+  color: light-dark(#b06000, #d6ac7a);
+  border: 1px solid light-dark(#feefc3, #303030);
 }
 .nc-pill-red {
-  background: #fce8e6;
-  color: #d93025;
-  border: 1px solid #fad2cf;
+  background: light-dark(#fce8e6, #111111);
+  color: light-dark(#d93025, #eb938e);
+  border: 1px solid light-dark(#fad2cf, #303030);
 }
 
 /* Plan Cards Grid (2x2 Grid) */
@@ -471,8 +463,8 @@
 }
 
 .nc-plan-card {
-  background: #ffffff;
-  border: 1px solid #e0e3e7;
+  background: light-dark(#ffffff, #0a0a0a);
+  border: 1px solid light-dark(#e0e3e7, #303030);
   border-radius: 18px;
   overflow: hidden;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
@@ -481,16 +473,16 @@
 }
 .nc-plan-header {
   padding: 24px 28px 18px;
-  border-bottom: 1px solid #f1f3f4;
+  border-bottom: 1px solid light-dark(#f1f3f4, #303030);
   position: relative;
 }
 .nc-plan-header.enterprise {
-  background: #1a73e8;
-  color: #ffffff;
+  background: light-dark(#1a73e8, #161616);
+  color: light-dark(#ffffff, #f5f5f5);
 }
 .nc-plan-header.enterprise h3,
 .nc-plan-header.enterprise .price-val {
-  color: #ffffff !important;
+  color: light-dark(#ffffff, #f5f5f5) !important;
 }
 
 /* Modal */
@@ -506,7 +498,7 @@
   padding: 20px;
 }
 .nc-modal {
-  background: #ffffff;
+  background: light-dark(#ffffff, #0a0a0a);
   border-radius: 20px;
   width: min(640px, 94vw);
   max-height: 90vh;
@@ -522,7 +514,7 @@
   justify-content: space-between;
   align-items: center;
   padding: 12px 6px;
-  border-bottom: 1px solid #f1f3f4;
+  border-bottom: 1px solid light-dark(#f1f3f4, #303030);
   gap: 16px;
   min-width: 0;
 }
@@ -533,7 +525,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #5f6368;
+  color: light-dark(#5f6368, #ababab);
   font-size: 13.5px;
   font-weight: 500;
   min-width: 160px;
@@ -541,13 +533,13 @@
   white-space: nowrap;
 }
 .nc-detail-label svg {
-  color: #80868b;
+  color: light-dark(#80868b, #ababab);
   width: 16px;
   height: 16px;
   flex-shrink: 0;
 }
 .nc-detail-val {
-  color: #202124;
+  color: light-dark(#202124, #e4e4e4);
   font-size: 13.5px;
   font-weight: 600;
   text-align: right;

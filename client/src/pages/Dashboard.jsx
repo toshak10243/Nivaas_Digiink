@@ -198,10 +198,6 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
             <Icon name="building" />
             {me?.org?.name || 'Real Estate Enterprise'} &middot; {monthName}
           </span>
-          <span className="live-status">
-            <i />
-            Live Operations
-          </span>
         </div>
         <h2 className="dash-hero-title">
           {money(d.sales.value)} Booked, <em>{d.sales.units} Homes</em> Sold This Month
@@ -249,7 +245,7 @@ function Admin({ d, me, go, month, setMonth, from, setFrom, to, setTo }) {
           alignItems: 'center',
           gap: 10,
           justifyContent: 'space-between',
-          background: '#fff',
+          background: 'light-dark(#fff, #0a0a0a)',
           padding: '10px 14px',
           borderRadius: 12,
           border: '1px solid var(--line)',
@@ -1241,7 +1237,7 @@ function Maint({ d, go, me }) {
           >
             <b
               style={{
-                color: '#dc2626',
+                color: 'light-dark(#dc2626, #ed8e8e)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
@@ -1266,7 +1262,7 @@ function Maint({ d, go, me }) {
           >
             <b
               style={{
-                color: '#d97706',
+                color: 'light-dark(#d97706, #ebb87e)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
@@ -1291,7 +1287,7 @@ function Maint({ d, go, me }) {
           >
             <b
               style={{
-                color: '#2563eb',
+                color: 'light-dark(#2563eb, #ababab)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
