@@ -273,3 +273,16 @@ server/       Express API, database schema/migrations, and tests
 shared/       Shared sample and seed data
 deploy/       Reverse proxy, process manager, backup, and restore files
 ```
+
+## Contribution Guidelines
+
+We welcome collaborative improvements to Nivaas Real Estate CRM.
+
+- Create a dedicated feature, fix, or documentation branch from `main`.
+- Keep changes focused and follow existing project conventions.
+- Run the relevant verification commands before submitting a pull request.
+- Use disposable test databases for integration testing.
+- Never commit environment files, credentials, or sensitive customer data.
+- Include a clear description and testing evidence in every pull request.
+- Request a collaborator review and resolve failing CI checks before merging.
+- Credit genuine joint contributions using Git co-author attribution.
