@@ -274,8 +274,6 @@ shared/       Shared sample and seed data
 deploy/       Reverse proxy, process manager, backup, and restore files
 ```
 
-
-
 ## Contribution Guidelines
 
 We welcome collaborative improvements to Nivaas Real Estate CRM.
